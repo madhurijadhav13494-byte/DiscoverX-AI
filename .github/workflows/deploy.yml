@@ -1,0 +1,191 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
+      release_tag:
+        description: Release tag for production promotion (e.g. v1.0.0)
+        required: false
+        type: string
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ${{ github.repository }}
+
+jobs:
+  verify-and-build:
+    name: Verify Tests & Build Artifacts
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend and run pytest
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          ruff check .
+          black --check .
+          pytest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend, lint, build, and unit test
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Determine release image tag
+        id: meta
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "image_tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            echo "image_tag=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image_tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build container images
+        run: |
+          docker build -t "${REGISTRY}/${IMAGE_PREFIX}/api:${{ steps.meta.outputs.image_tag }}" ./backend
+          docker build -t "${REGISTRY}/${IMAGE_PREFIX}/frontend:${{ steps.meta.outputs.image_tag }}" ./frontend
+
+  deploy-staging:
+    name: Auto-Deploy Staging (with Alembic Migrations)
+    needs: verify-and-build
+    if: >
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_FRONTEND_URL }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Run staging database migrations (Alembic)
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: |
+          if [[ -z "${DATABASE_URL}" ]]; then
+            echo "STAGING_DATABASE_URL secret is not configured; skipping live migration in dry-run mode."
+            exit 0
+          fi
+          pip install -e .
+          alembic upgrade head
+
+      - name: Deploy staging release
+        env:
+          IMAGE_TAG: ${{ needs.verify-and-build.outputs.image_tag }}
+          DEPLOY_WEBHOOK_URL: ${{ secrets.STAGING_DEPLOY_WEBHOOK_URL }}
+        run: |
+          echo "Deploying staging release ${IMAGE_TAG}"
+          if [[ -n "${DEPLOY_WEBHOOK_URL}" ]]; then
+            curl -fsSL -X POST "${DEPLOY_WEBHOOK_URL}" \
+              -H "Content-Type: application/json" \
+              -d "{\"environment\":\"staging\",\"image_tag\":\"${IMAGE_TAG}\"}"
+          fi
+
+      - name: Run staging smoke verification
+        env:
+          AIDLC_URL_API: ${{ vars.STAGING_API_URL }}
+          AIDLC_URL_FRONTEND: ${{ vars.STAGING_FRONTEND_URL }}
+        run: |
+          if [[ -n "${AIDLC_URL_API}" && -n "${AIDLC_URL_FRONTEND}" ]]; then
+            bash scripts/smoke.sh
+          else
+            echo "STAGING_API_URL/STAGING_FRONTEND_URL not set; skipping remote smoke check."
+          fi
+
+  promote-production:
+    name: Tagged Production Promotion (with Alembic Migrations)
+    needs: verify-and-build
+    if: >
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_FRONTEND_URL }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Run production database migrations (Alembic)
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: |
+          if [[ -z "${DATABASE_URL}" ]]; then
+            echo "PRODUCTION_DATABASE_URL secret is not configured; aborting production migration." >&2
+            exit 1
+          fi
+          pip install -e .
+          alembic upgrade head
+
+      - name: Promote tagged release to production
+        env:
+          RELEASE_TAG: ${{ needs.verify-and-build.outputs.image_tag }}
+          DEPLOY_WEBHOOK_URL: ${{ secrets.PRODUCTION_DEPLOY_WEBHOOK_URL }}
+        run: |
+          echo "Promoting production release ${RELEASE_TAG}"
+          if [[ -z "${DEPLOY_WEBHOOK_URL}" ]]; then
+            echo "PRODUCTION_DEPLOY_WEBHOOK_URL secret is not configured." >&2
+            exit 1
+          fi
+          curl -fsSL -X POST "${DEPLOY_WEBHOOK_URL}" \
+            -H "Content-Type: application/json" \
+            -d "{\"environment\":\"production\",\"release_tag\":\"${RELEASE_TAG}\"}"
+
+      - name: Run production smoke verification
+        env:
+          AIDLC_URL_API: ${{ vars.PRODUCTION_API_URL }}
+          AIDLC_URL_FRONTEND: ${{ vars.PRODUCTION_FRONTEND_URL }}
+        run: |
+          if [[ -n "${AIDLC_URL_API}" && -n "${AIDLC_URL_FRONTEND}" ]]; then
+            bash scripts/smoke.sh
+          fi

@@ -1,0 +1,3 @@
+# DiscoverX AI PostgreSQL Backup & Retention Schedule (UTC)
+0 2 * * * DATABASE_URL="${DATABASE_URL}" BACKUP_DIR=/var/backups/discoverx/postgres /opt/discoverx/infra/backups/backup-postgres.sh >> /var/log/discoverx-backup.log 2>&1
+30 2 * * * BACKUP_DIR=/var/backups/discoverx/postgres BACKUP_RETENTION_DAYS=30 /opt/discoverx/infra/backups/prune-backups.sh >> /var/log/discoverx-prune.log 2>&1

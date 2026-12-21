@@ -64,6 +64,9 @@ for mod in "${MODULES[@]}"; do
   fi
 done
 
+echo "Checking Admin operations readiness UI at ${FRONTEND_URL}/admin"
+curl -fsS "${FRONTEND_URL}/admin" | grep -q "operations-readiness-panel"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PRE_COMMIT_CONFIG="${REPO_ROOT}/.pre-commit-config.yaml"
@@ -76,5 +79,12 @@ fi
 grep -q "gitleaks" "${PRE_COMMIT_CONFIG}"
 grep -q "ruff" "${PRE_COMMIT_CONFIG}"
 grep -q "black" "${PRE_COMMIT_CONFIG}"
+
+echo "Checking deployment pipeline and backup retention files"
+test -s "${REPO_ROOT}/.github/workflows/deploy.yml"
+test -x "${REPO_ROOT}/infra/backups/backup-postgres.sh"
+test -x "${REPO_ROOT}/infra/backups/restore-postgres.sh"
+test -x "${REPO_ROOT}/infra/backups/prune-backups.sh"
+test -s "${REPO_ROOT}/infra/backups/retention-policy.json"
 
 echo "All smoke checks passed."

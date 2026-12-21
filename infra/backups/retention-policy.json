@@ -1,0 +1,17 @@
+{
+  "schedule": {
+    "daily_backup_cron": "0 2 * * *",
+    "retention_prune_cron": "30 2 * * *"
+  },
+  "retention": {
+    "daily_days": 7,
+    "weekly_weeks": 4,
+    "monthly_months": 6,
+    "max_age_days": 180
+  },
+  "format": {
+    "pg_dump_format": "custom",
+    "compression_level": 9,
+    "checksum": "sha256"
+  }
+}
