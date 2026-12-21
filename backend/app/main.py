@@ -15,6 +15,7 @@ from app.db.session import get_alembic_status
 from app.modules.identity.auth_router import auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.tenant import TenantContextMiddleware
+from app.modules.sources.router import router as sources_router
 
 
 def check_postgres(database_url: str) -> bool:
@@ -96,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.include_router(auth_router)
     application.include_router(identity_router)
+    application.include_router(sources_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import logging
+import uuid
+from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import or_, select
+
 from app.core.config import get_settings
+from app.db.session import get_session_factory
+from app.modules.sources.models import Source
 from app.workers.base import BaseJobTask
 from app.workers.celery_app import celery_app
 
@@ -55,3 +61,75 @@ def send_transactional_email(
     if idempotency_key:
         return self.run_idempotent(_deliver, idempotency_key=idempotency_key)
     return _deliver()
+
+
+@celery_app.task(name="app.worker.ingest_source", base=BaseJobTask, bind=True)
+def ingest_source_task(
+    self: BaseJobTask,
+    *,
+    source_id: str,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Run idempotent ingestion for a single source."""
+    from app.modules.sources.service import ingest_source
+
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        source = db.scalar(
+            select(Source).where(
+                Source.id == uuid.UUID(source_id),
+                Source.deleted_at.is_(None),
+                Source.is_active.is_(True),
+            )
+        )
+        if source is None:
+            return {"status": "skipped", "reason": "source_inactive_or_missing"}
+        run = ingest_source(
+            db,
+            source=source,
+            idempotency_key=idempotency_key,
+            raise_on_duplicate_run=False,
+        )
+        if run is None:
+            return {"status": "duplicate_window_skipped", "source_id": source_id}
+        return {
+            "status": run.status,
+            "run_id": str(run.id),
+            "fetched_count": run.fetched_count,
+            "new_count": run.new_count,
+            "duplicate_count": run.duplicate_count,
+        }
+
+
+@celery_app.task(name="app.worker.poll_due_sources", base=BaseJobTask, bind=True)
+def poll_due_sources(self: BaseJobTask) -> dict[str, int]:
+    """Find active sources due for polling and execute idempotent ingestion."""
+    from app.modules.sources.service import compute_window_idempotency_key, ingest_source
+
+    now = datetime.now(UTC)
+    session_factory = get_session_factory()
+    dispatched = 0
+    skipped = 0
+    with session_factory() as db:
+        due_sources = db.scalars(
+            select(Source).where(
+                Source.deleted_at.is_(None),
+                Source.is_active.is_(True),
+                or_(Source.next_poll_at.is_(None), Source.next_poll_at <= now),
+            )
+        ).all()
+        for source in due_sources:
+            window_key = compute_window_idempotency_key(
+                source.id, source.poll_interval_seconds, at=now
+            )
+            run = ingest_source(
+                db,
+                source=source,
+                idempotency_key=window_key,
+                raise_on_duplicate_run=False,
+            )
+            if run is None:
+                skipped += 1
+            else:
+                dispatched += 1
+    return {"polled": dispatched, "skipped": skipped}

@@ -1,0 +1,320 @@
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import math
+import re
+import urllib.parse
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+from defusedxml import ElementTree
+
+from app.modules.sources.models import EMBEDDING_DIMENSIONS
+
+TRACKING_QUERY_PARAMS = frozenset(
+    {
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "fbclid",
+        "gclid",
+        "ref",
+        "mc_cid",
+        "mc_eid",
+    }
+)
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WHITESPACE_RE = re.compile(r"\s+")
+_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+
+
+@dataclass(frozen=True)
+class ParsedFeedItem:
+    """Intermediate representation of an item parsed from RSS, Atom, or JSON API."""
+
+    external_id: str | None
+    url: str
+    title: str
+    content_text: str
+    publisher: str
+    author: str | None
+    published_at: datetime | None
+    raw_fragment: str
+
+
+def canonicalize_url(raw_url: str) -> str:
+    """Normalize a URL by stripping tracking params, fragments, ports, and trailing slash."""
+    cleaned = raw_url.strip()
+    parsed = urllib.parse.urlsplit(cleaned)
+    scheme = (parsed.scheme or "https").lower()
+    netloc = parsed.netloc.lower()
+
+    if netloc.endswith(":80") and scheme == "http":
+        netloc = netloc[:-3]
+    elif netloc.endswith(":443") and scheme == "https":
+        netloc = netloc[:-4]
+
+    path = parsed.path or "/"
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/")
+
+    query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+    filtered_pairs = sorted(
+        (k, v) for k, v in query_pairs if k.lower() not in TRACKING_QUERY_PARAMS
+    )
+    query = urllib.parse.urlencode(filtered_pairs)
+    return urllib.parse.urlunsplit((scheme, netloc, path, query, ""))
+
+
+def sha256_hex(value: str) -> str:
+    """Return SHA-256 hex digest of a UTF-8 string."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def clean_text(raw: str | None) -> str:
+    """Unescape HTML entities, strip HTML tags, and collapse whitespace."""
+    if not raw:
+        return ""
+    unescaped = html.unescape(raw)
+    stripped = _HTML_TAG_RE.sub(" ", unescaped)
+    return _WHITESPACE_RE.sub(" ", stripped).strip()
+
+
+def compute_content_hash(title: str, content_text: str) -> str:
+    """Compute a normalized text hash for exact-text duplicate detection."""
+    normalized = f"{clean_text(title).lower()}::{clean_text(content_text).lower()}"
+    return sha256_hex(normalized)
+
+
+def parse_timestamp(raw: str | None) -> datetime | None:
+    """Parse ISO 8601 or RFC 2822 timestamps into UTC-aware datetime."""
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        iso_candidate = text.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(iso_candidate)
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(text)
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def compute_text_embedding(title: str, content_text: str) -> list[float]:
+    """Compute a deterministic L2-normalized 64-dim hashing embedding for semantic similarity."""
+    combined = f"{clean_text(title).lower()} {clean_text(content_text).lower()}".strip()
+    tokens = _TOKEN_RE.findall(combined)
+    vec = [0.0] * EMBEDDING_DIMENSIONS
+
+    if not tokens:
+        vec[0] = 1.0
+        return vec
+
+    for idx, token in enumerate(tokens):
+        features = [token]
+        if idx + 1 < len(tokens):
+            features.append(f"{token}_{tokens[idx + 1]}")
+        for feat in features:
+            digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
+            bucket = int.from_bytes(digest[:4], "big") % EMBEDDING_DIMENSIONS
+            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+            vec[bucket] += sign
+
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm == 0.0:
+        vec[0] = 1.0
+        return vec
+    return [round(v / norm, 6) for v in vec]
+
+
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    """Compute cosine similarity between two equal-length float vectors."""
+    if len(a) != len(b) or not a:
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return max(-1.0, min(1.0, dot / (norm_a * norm_b)))
+
+
+def _strip_ns(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _child_text(elem: Any, *names: str) -> str:
+    wanted = {n.lower() for n in names}
+    for child in elem:
+        if _strip_ns(child.tag) in wanted and child.text:
+            return child.text.strip()
+    return ""
+
+
+def _parse_rss_or_atom(
+    raw_body: str, *, default_publisher: str, base_url: str
+) -> list[ParsedFeedItem]:
+    root = ElementTree.fromstring(raw_body)
+    root_name = _strip_ns(root.tag)
+    items: list[ParsedFeedItem] = []
+
+    if root_name == "rss" or root.find("channel") is not None:
+        channel = root.find("channel") if root_name == "rss" else root
+        if channel is None:
+            return []
+        feed_title = clean_text(_child_text(channel, "title")) or default_publisher
+        for entry in channel:
+            if _strip_ns(entry.tag) != "item":
+                continue
+            link = _child_text(entry, "link") or base_url
+            title = clean_text(_child_text(entry, "title")) or "Untitled"
+            content = clean_text(_child_text(entry, "encoded", "description", "summary"))
+            guid = _child_text(entry, "guid") or link
+            author = clean_text(_child_text(entry, "author", "creator")) or None
+            pub_date = parse_timestamp(_child_text(entry, "pubDate", "published", "updated"))
+            items.append(
+                ParsedFeedItem(
+                    external_id=guid,
+                    url=link,
+                    title=title,
+                    content_text=content,
+                    publisher=feed_title,
+                    author=author,
+                    published_at=pub_date,
+                    raw_fragment=ElementTree.tostring(entry, encoding="unicode"),
+                )
+            )
+        return items
+
+    if root_name == "feed":
+        feed_title = clean_text(_child_text(root, "title")) or default_publisher
+        for entry in root:
+            if _strip_ns(entry.tag) != "entry":
+                continue
+            link = ""
+            for child in entry:
+                if _strip_ns(child.tag) == "link":
+                    href = child.attrib.get("href", "").strip()
+                    rel = child.attrib.get("rel", "alternate").strip()
+                    if href and (rel == "alternate" or not link):
+                        link = href
+                    elif child.text and not link:
+                        link = child.text.strip()
+            link = link or base_url
+            title = clean_text(_child_text(entry, "title")) or "Untitled"
+            content = clean_text(_child_text(entry, "content", "summary"))
+            entry_id = _child_text(entry, "id") or link
+            author = None
+            for child in entry:
+                if _strip_ns(child.tag) == "author":
+                    author = clean_text(_child_text(child, "name")) or clean_text(child.text)
+                    break
+            pub_date = parse_timestamp(_child_text(entry, "published", "updated"))
+            items.append(
+                ParsedFeedItem(
+                    external_id=entry_id,
+                    url=link,
+                    title=title,
+                    content_text=content,
+                    publisher=feed_title,
+                    author=author or None,
+                    published_at=pub_date,
+                    raw_fragment=ElementTree.tostring(entry, encoding="unicode"),
+                )
+            )
+        return items
+
+    return []
+
+
+def _parse_json_api(
+    raw_body: str, *, default_publisher: str, base_url: str
+) -> list[ParsedFeedItem]:
+    data: Any = json.loads(raw_body)
+    if isinstance(data, dict):
+        records = (
+            data.get("items")
+            or data.get("articles")
+            or data.get("entries")
+            or data.get("data")
+            or data.get("results")
+            or [data]
+        )
+    elif isinstance(data, list):
+        records = data
+    else:
+        return []
+
+    items: list[ParsedFeedItem] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        url = str(
+            record.get("url") or record.get("link") or record.get("canonical_url") or base_url
+        ).strip()
+        title = clean_text(str(record.get("title") or record.get("headline") or "Untitled"))
+        content = clean_text(
+            str(
+                record.get("content")
+                or record.get("content_text")
+                or record.get("summary")
+                or record.get("description")
+                or ""
+            )
+        )
+        publisher = (
+            clean_text(str(record.get("publisher") or record.get("source") or ""))
+            or default_publisher
+        )
+        author_raw = record.get("author")
+        author = clean_text(str(author_raw)) if author_raw else None
+        published_at = parse_timestamp(
+            str(
+                record.get("published_at")
+                or record.get("pubDate")
+                or record.get("created_at")
+                or ""
+            )
+        )
+        ext_id = record.get("id") or record.get("external_id") or url
+        items.append(
+            ParsedFeedItem(
+                external_id=str(ext_id) if ext_id is not None else None,
+                url=url,
+                title=title,
+                content_text=content,
+                publisher=publisher,
+                author=author or None,
+                published_at=published_at,
+                raw_fragment=json.dumps(record, sort_keys=True),
+            )
+        )
+    return items
+
+
+def parse_source_payload(
+    connector_type: str,
+    raw_body: str,
+    *,
+    default_publisher: str,
+    base_url: str,
+) -> list[ParsedFeedItem]:
+    """Parse RSS, Atom, or JSON API payloads into normalized intermediate items."""
+    if connector_type in ("rss", "atom"):
+        return _parse_rss_or_atom(raw_body, default_publisher=default_publisher, base_url=base_url)
+    if connector_type == "api":
+        return _parse_json_api(raw_body, default_publisher=default_publisher, base_url=base_url)
+    raise ValueError(f"Unsupported connector_type: {connector_type}")

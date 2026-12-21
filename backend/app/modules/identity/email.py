@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.config import Settings, get_settings
-from app.workers.tasks import send_transactional_email
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +54,8 @@ def dispatch_transactional_email(
         return
 
     try:
+        from app.workers.tasks import send_transactional_email
+
         send_transactional_email.delay(
             to_email=to_email,
             subject=subject,

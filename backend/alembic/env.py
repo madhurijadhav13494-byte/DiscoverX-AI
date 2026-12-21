@@ -7,6 +7,7 @@ from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import normalize_database_url
 from app.modules.identity import models as _identity_models  # noqa: F401
+from app.modules.sources import models as _sources_models  # noqa: F401
 from sqlalchemy import engine_from_config, pool
 
 config = context.config

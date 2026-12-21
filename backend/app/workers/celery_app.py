@@ -27,5 +27,9 @@ celery_app.conf.update(
             "task": "app.worker.heartbeat",
             "schedule": 60.0,
         },
+        "poll-due-sources-every-minute": {
+            "task": "app.worker.poll_due_sources",
+            "schedule": 60.0,
+        },
     },
 )

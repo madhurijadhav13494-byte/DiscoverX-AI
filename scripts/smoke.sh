@@ -5,27 +5,28 @@ API_URL="${AIDLC_URL_API:?AIDLC_URL_API must be set}"
 FRONTEND_URL="${AIDLC_URL_FRONTEND:?AIDLC_URL_FRONTEND must be set}"
 
 echo "Checking API /health at ${API_URL}/health"
-curl -fsS "${API_URL}/health" | grep -q '"status":"ok"'
+curl -fsS "${API_URL}/health" | grep '"status":"ok"' >/dev/null
 
 echo "Checking API /ready at ${API_URL}/ready"
 ready_payload="$(curl -fsS "${API_URL}/ready")"
-echo "${ready_payload}" | grep -q '"status":"ready"'
-echo "${ready_payload}" | grep -q '"postgres":"ok"'
-echo "${ready_payload}" | grep -q '"redis":"ok"'
-echo "${ready_payload}" | grep -q '"minio":"ok"'
+printf '%s\n' "${ready_payload}" | grep '"status":"ready"' >/dev/null
+printf '%s\n' "${ready_payload}" | grep '"postgres":"ok"' >/dev/null
+printf '%s\n' "${ready_payload}" | grep '"redis":"ok"' >/dev/null
+printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 
 echo "Checking API /system/status at ${API_URL}/system/status"
-curl -fsS "${API_URL}/system/status" | grep -q '"status":"ok"'
-curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0004_subscriptions_deletion"'
-curl -fsS "${API_URL}/system/status" | grep -q '"migration_current":true'
+status_payload="$(curl -fsS "${API_URL}/system/status")"
+printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0005_source_registry_ingestion"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
-curl -fsS "${API_URL}/metrics" | grep -q 'http_requests_total'
+curl -fsS "${API_URL}/metrics" | grep 'http_requests_total' >/dev/null
 health_headers="$(curl -fsS -D - -o /dev/null -H "X-Correlation-ID: smoke-corr-001" "${API_URL}/health")"
-echo "${health_headers}" | grep -qi 'X-Correlation-ID: smoke-corr-001'
-echo "${health_headers}" | grep -qi 'X-Content-Type-Options: nosniff'
-echo "${health_headers}" | grep -qi 'X-Frame-Options: DENY'
-curl -fsS -D - -o /dev/null "${API_URL}/system/status" | grep -qi 'X-RateLimit-Limit:'
+printf '%s\n' "${health_headers}" | grep -i 'X-Correlation-ID: smoke-corr-001' >/dev/null
+printf '%s\n' "${health_headers}" | grep -i 'X-Content-Type-Options: nosniff' >/dev/null
+printf '%s\n' "${health_headers}" | grep -i 'X-Frame-Options: DENY' >/dev/null
+curl -fsS -D - -o /dev/null "${API_URL}/system/status" | grep -i 'X-RateLimit-Limit:' >/dev/null
 
 echo "Checking protected identity endpoint rejects unauthenticated requests with structured error"
 unauth_code="$(curl -sS -o /dev/null -w "%{http_code}" "${API_URL}/api/v1/identity/me")"
@@ -35,10 +36,10 @@ if [[ "${unauth_code}" != "401" ]]; then
 fi
 
 echo "Checking Frontend /api/health at ${FRONTEND_URL}/api/health"
-curl -fsS "${FRONTEND_URL}/api/health" | grep -q '"status":"ok"'
+curl -fsS "${FRONTEND_URL}/api/health" | grep '"status":"ok"' >/dev/null
 
 echo "Checking Frontend /api/system-status at ${FRONTEND_URL}/api/system-status"
-curl -fsS "${FRONTEND_URL}/api/system-status" | grep -q '"status":"ok"'
+curl -fsS "${FRONTEND_URL}/api/system-status" | grep '"status":"ok"' >/dev/null
 
 MODULES=(
   "overview"
@@ -65,7 +66,10 @@ for mod in "${MODULES[@]}"; do
 done
 
 echo "Checking Admin operations readiness UI at ${FRONTEND_URL}/admin"
-curl -fsS "${FRONTEND_URL}/admin" | grep -q "operations-readiness-panel"
+curl -fsS "${FRONTEND_URL}/admin" | grep "operations-readiness-panel" >/dev/null
+
+echo "Checking Integrations source registry UI at ${FRONTEND_URL}/integrations"
+curl -fsS "${FRONTEND_URL}/integrations" | grep "source-registry-panel" >/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -111,10 +115,10 @@ owner_jwt="$(printf '%s' "${owner_login}" | python3 -c "import sys, json; print(
 curl -fsS -X PATCH "${API_URL}/api/v1/identity/me/profile" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "Content-Type: application/json" \
-  -d '{"bio":"Smoke test bio","timezone":"UTC"}' | grep -q 'Smoke test bio'
+  -d '{"bio":"Smoke test bio","timezone":"UTC"}' | grep 'Smoke test bio' >/dev/null
 
 curl -fsS "${API_URL}/api/v1/identity/sessions" \
-  -H "Authorization: Bearer ${owner_jwt}" | grep -q '"is_current":true'
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"is_current":true' >/dev/null
 
 team_ws="$(curl -fsS -X POST "${API_URL}/api/v1/identity/workspaces" \
   -H "Authorization: Bearer ${owner_jwt}" \
@@ -144,10 +148,10 @@ member_jwt="$(printf '%s' "${member_login}" | python3 -c "import sys, json; prin
 curl -fsS -X POST "${API_URL}/api/v1/identity/invitations/accept" \
   -H "Authorization: Bearer ${member_jwt}" \
   -H "Content-Type: application/json" \
-  -d "{\"token\":\"${inv_token}\"}" | grep -q "${team_ws_id}"
+  -d "{\"token\":\"${inv_token}\"}" | grep "${team_ws_id}" >/dev/null
 
 curl -fsS "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/members" \
-  -H "Authorization: Bearer ${member_jwt}" | grep -q "${MEMBER_EMAIL}"
+  -H "Authorization: Bearer ${member_jwt}" | grep "${MEMBER_EMAIL}" >/dev/null
 
 cross_ws_code="$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${member_jwt}" "${API_URL}/api/v1/identity/workspaces/${owner_default_ws}/members")"
 if [[ "${cross_ws_code}" != "403" ]]; then
@@ -157,7 +161,7 @@ fi
 
 echo "Checking Subscription-aware access at ${API_URL}"
 curl -fsS "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/subscription" \
-  -H "Authorization: Bearer ${owner_jwt}" | grep -q '"plan":"free"'
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"plan":"free"' >/dev/null
 
 free_feature_code="$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${owner_jwt}" "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/features/video_studio")"
 if [[ "${free_feature_code}" != "403" ]]; then
@@ -168,14 +172,58 @@ fi
 curl -fsS -X PATCH "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/subscription" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "Content-Type: application/json" \
-  -d '{"plan":"pro","status":"active"}' | grep -q '"plan":"pro"'
+  -d '{"plan":"pro","status":"active"}' | grep '"plan":"pro"' >/dev/null
 
 curl -fsS "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/features/video_studio" \
-  -H "Authorization: Bearer ${owner_jwt}" | grep -q '"allowed":true'
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"allowed":true' >/dev/null
+
+echo "Checking Source Registry & Ingestion end-to-end flow at ${API_URL}"
+src_created="$(curl -fsS -X POST "${API_URL}/api/v1/sources" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Smoke RSS Source","connector_type":"rss","endpoint_url":"https://example.com/rss.xml","poll_schedule":"*/15 * * * *","poll_interval_seconds":900}')"
+src_id="$(printf '%s' "${src_created}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+
+curl -fsS "${API_URL}/api/v1/sources" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep "${src_id}" >/dev/null
+
+curl -fsS -X PATCH "${API_URL}/api/v1/sources/${src_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"poll_interval_seconds":600,"poll_schedule":"*/10 * * * *"}' | grep '"poll_interval_seconds":600' >/dev/null
+
+smoke_rss='<rss version="2.0"><channel><title>Smoke Daily</title><item><title>AI Agents in 2026</title><link>https://example.com/articles/ai-agents/?utm_source=smoke#top</link><description>Autonomous workflows scale across teams.</description><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate></item></channel></rss>'
+ingest_payload="$(python3 -c "import json, sys; print(json.dumps({'idempotency_key': 'smoke-win-1', 'raw_content': sys.argv[1]}))" "${smoke_rss}")"
+curl -fsS -X POST "${API_URL}/api/v1/sources/${src_id}/ingest" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d "${ingest_payload}" | grep '"new_count":1' >/dev/null
+
+dup_run_code="$(curl -sS -o /dev/null -w "%{http_code}" -X POST "${API_URL}/api/v1/sources/${src_id}/ingest" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d "${ingest_payload}")"
+if [[ "${dup_run_code}" != "409" ]]; then
+  echo "Expected HTTP 409 for duplicate idempotency_key, got ${dup_run_code}" >&2
+  exit 1
+fi
+
+curl -fsS "${API_URL}/api/v1/sources/articles?source_id=${src_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep 'https://example.com/articles/ai-agents' >/dev/null
+
+curl -fsS -X DELETE "${API_URL}/api/v1/sources/${src_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" >/dev/null
 
 echo "Checking Data Export & Secure Account Deletion at ${API_URL}"
 curl -fsS "${API_URL}/api/v1/identity/me/export" \
-  -H "Authorization: Bearer ${owner_jwt}" | grep -q "${OWNER_EMAIL}"
+  -H "Authorization: Bearer ${owner_jwt}" | grep "${OWNER_EMAIL}" >/dev/null
 
 del_req="$(curl -fsS -X POST "${API_URL}/api/v1/identity/me/delete-request" \
   -H "Authorization: Bearer ${owner_jwt}")"
@@ -184,7 +232,7 @@ del_token="$(printf '%s' "${del_req}" | python3 -c "import sys, json; print(json
 curl -fsS -X POST "${API_URL}/api/v1/identity/me/delete-confirm" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "Content-Type: application/json" \
-  -d "{\"confirmation_token\":\"${del_token}\",\"confirmation_phrase\":\"DELETE\"}" | grep -q '"deleted":true'
+  -d "{\"confirmation_token\":\"${del_token}\",\"confirmation_phrase\":\"DELETE\"}" | grep '"deleted":true' >/dev/null
 
 deleted_me_code="$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${owner_jwt}" "${API_URL}/api/v1/identity/me")"
 if [[ "${deleted_me_code}" != "401" ]]; then
@@ -193,6 +241,6 @@ if [[ "${deleted_me_code}" != "401" ]]; then
 fi
 
 curl -fsS -X POST "${API_URL}/api/v1/auth/logout" \
-  -H "Authorization: Bearer ${member_jwt}" | grep -q '"logged_out":true'
+  -H "Authorization: Bearer ${member_jwt}" | grep '"logged_out":true' >/dev/null
 
 echo "All smoke checks passed."
