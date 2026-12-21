@@ -95,7 +95,7 @@ def test_alembic_baseline_upgrade_and_status(tmp_path: Path, monkeypatch) -> Non
         "app.db.session.get_settings",
         return_value=Settings(database_url="postgresql://x:y@h:5432/d"),
     ):
-        assert get_alembic_head_revision() == "0011_video_jobs_and_assets"
+        assert get_alembic_head_revision() == "0012_social_accounts_and_posts"
 
     with patch("app.core.config.get_settings") as mock_settings:
         mock_settings.return_value.database_url = db_url
@@ -103,8 +103,8 @@ def test_alembic_baseline_upgrade_and_status(tmp_path: Path, monkeypatch) -> Non
 
     status_info = get_alembic_status(db_url)
     assert status_info == {
-        "alembic_revision": "0011_video_jobs_and_assets",
-        "alembic_head": "0011_video_jobs_and_assets",
+        "alembic_revision": "0012_social_accounts_and_posts",
+        "alembic_head": "0012_social_accounts_and_posts",
         "migration_current": True,
     }
 

@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0011_video_jobs_and_assets"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0012_social_accounts_and_posts"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -79,6 +79,12 @@ curl -fsS "${FRONTEND_URL}/research" | grep "research-workspace-panel" >/dev/nul
 
 echo "Checking Video Studio UI at ${FRONTEND_URL}/video-studio"
 curl -fsS "${FRONTEND_URL}/video-studio" | grep "video-studio-panel" >/dev/null
+
+echo "Checking Integrations Social Accounts UI at ${FRONTEND_URL}/integrations"
+curl -fsS "${FRONTEND_URL}/integrations" | grep "social-accounts-panel" >/dev/null
+
+echo "Checking Calendar Publishing UI at ${FRONTEND_URL}/calendar"
+curl -fsS "${FRONTEND_URL}/calendar" | grep "publishing-panel" >/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -417,6 +423,50 @@ curl -fsS "${API_URL}/api/v1/videos/${video_job_id}/download?aspect_ratio=9:16" 
 curl -fsS "${API_URL}/api/v1/videos" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" | grep "${video_job_id}" >/dev/null
+
+echo "Checking Social Account Connection, Publishing Agent Approval Gate, History & Retry at ${API_URL}"
+social_connect="$(curl -fsS -X POST "${API_URL}/api/v1/social/accounts/connect" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"platform":"youtube","account_handle":"@smoke_yt","display_name":"Smoke YouTube","access_token":"smoke-secret-access-token-123","refresh_token":"smoke-secret-refresh-token-123"}')"
+if printf '%s' "${social_connect}" | grep -q "smoke-secret-access-token-123"; then
+  echo "OAuth access token leaked in API response" >&2
+  exit 1
+fi
+social_account_id="$(printf '%s' "${social_connect}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+
+failed_sched="$(curl -fsS -X POST "${API_URL}/api/v1/posts/schedule" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d "{\"video_job_id\":\"${video_job_id}\",\"social_account_id\":\"${social_account_id}\",\"simulate_publish_failure\":true}")"
+printf '%s\n' "${failed_sched}" | grep '"status":"pending_approval"' >/dev/null
+post_id="$(printf '%s' "${failed_sched}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+
+curl -fsS -X POST "${API_URL}/api/v1/posts/${post_id}/publish" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"approved":true}' | grep '"status":"failed"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/posts/history" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"retry_available":true' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/posts/${post_id}/status" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"http_status":503' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/posts/${post_id}/retry" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"simulate_publish_failure":false}' | grep '"status":"published"' >/dev/null
+
+curl -fsS -X DELETE "${API_URL}/api/v1/social/accounts/${social_account_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"tokens_removed":true' >/dev/null
 
 curl -fsS "${API_URL}/api/v1/sources/${src_id}/health" \
   -H "Authorization: Bearer ${owner_jwt}" \

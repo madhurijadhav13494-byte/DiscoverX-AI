@@ -13,6 +13,7 @@ from app.modules.content import models as _content_models  # noqa: F401
 from app.modules.discoveries import models as _discoveries_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
 from app.modules.research import models as _research_models  # noqa: F401
+from app.modules.social import models as _social_models  # noqa: F401
 from app.modules.sources.models import Source
 from app.modules.videos import models as _videos_models  # noqa: F401
 from app.workers.base import BaseJobTask
@@ -205,3 +206,11 @@ def run_video_job(self: BaseJobTask, *, job_id: str) -> dict[str, Any]:
             "validation_status": job.validation_status,
             "outputs_count": len(job.render_outputs or []),
         }
+
+
+@celery_app.task(name="app.worker.publish_social_post", base=BaseJobTask, bind=True)
+def publish_social_post(self: BaseJobTask, *, post_id: str) -> dict[str, Any]:
+    """Execute an approved social post publish in the background worker."""
+    from app.modules.social.service import publish_post_worker_job
+
+    return publish_post_worker_job(uuid.UUID(post_id))

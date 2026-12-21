@@ -19,6 +19,7 @@ from app.modules.identity.auth_router import auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.tenant import TenantContextMiddleware
 from app.modules.research.router import router as research_router
+from app.modules.social.router import posts_router, social_router
 from app.modules.sources.router import router as sources_router
 from app.modules.videos.router import router as videos_router
 
@@ -108,6 +109,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(research_router)
     application.include_router(content_router)
     application.include_router(videos_router)
+    application.include_router(social_router)
+    application.include_router(posts_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:
