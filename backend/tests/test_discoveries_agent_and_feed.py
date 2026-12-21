@@ -305,3 +305,100 @@ async def test_discoveries_feed_filters_cursor_pagination_and_detail(
         )
         assert hist_count == len(analyze_resp.json()["event_history"])
         assert datetime.now(UTC).year >= 2026
+
+
+@pytest.mark.anyio
+async def test_search_with_suggestions_and_save_dismiss_personalization(
+    async_client: httpx.AsyncClient,
+    owner_auth_headers: dict[str, str],
+) -> None:
+    await _ingest_rss(
+        async_client,
+        owner_auth_headers,
+        name="OpenAI Official",
+        endpoint_url="https://openai.com/rss.xml",
+        raw_content=RSS_OPENAI_AGENTS,
+        idem_key="search-pers-1",
+    )
+    await _ingest_rss(
+        async_client,
+        owner_auth_headers,
+        name="Cloud Security",
+        endpoint_url="https://security.example.com/rss.xml",
+        raw_content=RSS_SECURITY,
+        idem_key="search-pers-2",
+    )
+
+    # 1. Partial query suggestions
+    sug_resp = await async_client.get(
+        "/api/v1/search/suggestions?q=Agent",
+        headers=owner_auth_headers,
+    )
+    assert sug_resp.status_code == 200
+    sug_body = sug_resp.json()
+    assert sug_body["query"] == "Agent"
+    assert len(sug_body["suggestions"]) >= 1
+    assert any("Agent" in s["text"] for s in sug_body["suggestions"])
+
+    # 2. Search returns matching discoveries
+    search_resp = await async_client.get(
+        "/api/v1/search?q=Agentic",
+        headers=owner_auth_headers,
+    )
+    assert search_resp.status_code == 200
+    search_body = search_resp.json()
+    assert search_body["total_count"] == 2
+    assert all(
+        "Agent" in item["title"] or "Agent" in item["summary"] for item in search_body["items"]
+    )
+
+    sdk_item = next(i for i in search_body["items"] if "SDK" in i["title"])
+    bench_item = next(i for i in search_body["items"] if "Benchmark" in i["title"])
+
+    # Fetch security item id
+    sec_search = await async_client.get(
+        "/api/v1/search?q=Kubernetes",
+        headers=owner_auth_headers,
+    )
+    assert sec_search.status_code == 200
+    assert sec_search.json()["total_count"] == 1
+    sec_id = sec_search.json()["items"][0]["id"]
+
+    # 3. Save an Agentic AI / OpenAI discovery and dismiss the Kubernetes discovery
+    save_resp = await async_client.post(
+        f"/api/v1/discoveries/{sdk_item['id']}/save",
+        headers=owner_auth_headers,
+    )
+    assert save_resp.status_code == 200
+    assert save_resp.json()["interaction_type"] == "saved"
+
+    dismiss_resp = await async_client.post(
+        f"/api/v1/discoveries/{sec_id}/dismiss",
+        headers=owner_auth_headers,
+    )
+    assert dismiss_resp.status_code == 200
+    assert dismiss_resp.json()["interaction_type"] == "dismissed"
+
+    # 4. Dismissed item is excluded from default feed and search
+    feed_resp = await async_client.get("/api/v1/discoveries", headers=owner_auth_headers)
+    assert feed_resp.status_code == 200
+    feed_ids = [i["id"] for i in feed_resp.json()["items"]]
+    assert sec_id not in feed_ids
+    assert sdk_item["id"] in feed_ids
+
+    saved_only_resp = await async_client.get(
+        "/api/v1/discoveries?saved_only=true", headers=owner_auth_headers
+    )
+    assert saved_only_resp.status_code == 200
+    assert saved_only_resp.json()["total_count"] == 1
+    assert saved_only_resp.json()["items"][0]["id"] == sdk_item["id"]
+    assert saved_only_resp.json()["items"][0]["user_interaction"] == "saved"
+
+    # 5. Personalized recommendations boost related OpenAI/Agentic items and exclude dismissed
+    rec_resp = await async_client.get("/api/v1/discoveries/recommended", headers=owner_auth_headers)
+    assert rec_resp.status_code == 200
+    rec_items = rec_resp.json()["items"]
+    assert all(i["id"] != sec_id for i in rec_items)
+    bench_rec = next(i for i in rec_items if i["id"] == bench_item["id"])
+    assert bench_rec["recommendation_score"] is not None
+    assert len(bench_rec["recommendation_reasons"]) >= 1

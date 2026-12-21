@@ -152,6 +152,9 @@ class DiscoveryCardSummary(BaseModel):
     source_identity: str | None = None
     verification_status: str | None = None
     attributions: list[EventAttributionSummary] = Field(default_factory=list)
+    user_interaction: Literal["saved", "dismissed"] | None = None
+    recommendation_score: float | None = None
+    recommendation_reasons: list[str] = Field(default_factory=list)
 
 
 class DiscoveryFeedResponse(BaseModel):
@@ -186,3 +189,40 @@ class TopicFollowSummary(BaseModel):
     id: uuid.UUID
     topic: str
     created_at: datetime
+
+
+class DiscoveryInteractionResponse(BaseModel):
+    """Serialized user save/dismiss interaction record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    discovery_event_id: uuid.UUID
+    interaction_type: Literal["saved", "dismissed"]
+    created_at: datetime
+    updated_at: datetime
+
+
+class SearchSuggestionItem(BaseModel):
+    """Autocomplete suggestion returned for a partial discovery search query."""
+
+    text: str
+    kind: Literal["topic", "entity", "category", "discovery"]
+    discovery_id: uuid.UUID | None = None
+
+
+class SearchSuggestionsResponse(BaseModel):
+    """Search suggestion list for a partial query."""
+
+    query: str
+    suggestions: list[SearchSuggestionItem]
+
+
+class DiscoverySearchResponse(BaseModel):
+    """Paginated search results across discovery events."""
+
+    query: str
+    items: list[DiscoveryCardSummary]
+    next_cursor: str | None = None
+    has_more: bool = False
+    total_count: int = 0

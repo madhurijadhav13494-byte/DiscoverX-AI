@@ -28,8 +28,17 @@ test("discover page supports sorting, filtering, and navigation from sidebar", a
   await expect(page.getByTestId("discover-sort-latest")).toBeVisible();
   await expect(page.getByTestId("discover-sort-trending")).toBeVisible();
   await expect(page.getByTestId("discover-sort-important")).toBeVisible();
+  await expect(page.getByTestId("discover-sort-recommended")).toBeVisible();
+  await expect(page.getByTestId("discover-search-input")).toBeVisible();
+  await expect(page.getByTestId("filter-saved-only")).toBeVisible();
+
+  await page.getByTestId("discover-search-input").fill("Agentic");
+  await page.getByTestId("discover-search-btn").click();
+  await expect(page.getByTestId("discover-search-clear")).toBeVisible();
+  await page.getByTestId("discover-search-clear").click();
 
   await page.getByTestId("filter-category").selectOption("Agentic AI");
   await page.getByTestId("discover-sort-trending").click();
   await page.getByTestId("discover-sort-important").click();
+  await page.getByTestId("discover-sort-recommended").click();
 });

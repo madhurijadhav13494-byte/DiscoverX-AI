@@ -11,19 +11,30 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.discoveries.agent import run_discovery_agent_for_event
-from app.modules.discoveries.models import AgentRun, DiscoveryEventHistory, TopicFollow
+from app.modules.discoveries.models import (
+    AgentRun,
+    DiscoveryEventHistory,
+    DiscoveryInteraction,
+    TopicFollow,
+)
 from app.modules.discoveries.schemas import (
+    DISCOVERY_CATEGORIES,
     AgentRunSummary,
     DiscoveryCardSummary,
     DiscoveryDetailResponse,
     DiscoveryEventHistoryItem,
     DiscoveryFeedResponse,
+    DiscoveryInteractionResponse,
+    DiscoverySearchResponse,
+    SearchSuggestionItem,
+    SearchSuggestionsResponse,
     TopicFollowSummary,
 )
 from app.modules.sources.models import DiscoveryEvent, EventAttribution
 from app.modules.sources.schemas import EventAttributionSummary
 
-SortMode = Literal["latest", "trending", "important"]
+SortMode = Literal["latest", "trending", "important", "recommended"]
+InteractionType = Literal["saved", "dismissed"]
 
 
 def _ensure_utc(dt: datetime | None) -> datetime | None:
@@ -52,7 +63,13 @@ def _decode_cursor(cursor: str | None) -> int:
         ) from exc
 
 
-def serialize_discovery_card(event: DiscoveryEvent) -> DiscoveryCardSummary:
+def serialize_discovery_card(
+    event: DiscoveryEvent,
+    *,
+    user_interaction: InteractionType | None = None,
+    recommendation_score: float | None = None,
+    recommendation_reasons: list[str] | None = None,
+) -> DiscoveryCardSummary:
     """Convert a DiscoveryEvent and its attributions into a DiscoveryCardSummary."""
     attrs = list(event.attributions or [])
     primary = next((a for a in attrs if a.match_type == "primary"), attrs[0] if attrs else None)
@@ -93,6 +110,9 @@ def serialize_discovery_card(event: DiscoveryEvent) -> DiscoveryCardSummary:
         source_identity=primary.source_identity if primary else None,
         verification_status=primary.verification_status if primary else None,
         attributions=serialized_attrs,
+        user_interaction=user_interaction,
+        recommendation_score=recommendation_score,
+        recommendation_reasons=list(recommendation_reasons or []),
     )
 
 
@@ -126,10 +146,120 @@ def _event_matches_source(
     return True
 
 
-def _sort_key(event: DiscoveryEvent, sort: SortMode) -> tuple[float, float]:
+def _load_user_interactions_map(
+    db: Session, *, workspace_id: uuid.UUID, user_id: uuid.UUID
+) -> dict[uuid.UUID, InteractionType]:
+    rows = db.scalars(
+        select(DiscoveryInteraction).where(
+            DiscoveryInteraction.workspace_id == workspace_id,
+            DiscoveryInteraction.user_id == user_id,
+        )
+    ).all()
+    result: dict[uuid.UUID, InteractionType] = {}
+    for row in rows:
+        if row.interaction_type in ("saved", "dismissed"):
+            result[row.discovery_event_id] = row.interaction_type  # type: ignore[assignment]
+    return result
+
+
+def _build_preference_signals(
+    events: list[DiscoveryEvent],
+    interactions: dict[uuid.UUID, InteractionType],
+    followed_topics: list[str],
+) -> tuple[set[str], set[str], set[str], set[str], list[str]]:
+    saved_cats: set[str] = set()
+    saved_ents: set[str] = set()
+    dismissed_cats: set[str] = set()
+    dismissed_ents: set[str] = set()
+
+    for ev in events:
+        itype = interactions.get(ev.id)
+        if not itype:
+            continue
+        cats = {c.lower() for c in (ev.categories or []) if c}
+        if ev.primary_category:
+            cats.add(ev.primary_category.lower())
+        ents = {e.lower() for e in (ev.entities or []) if e}
+        if itype == "saved":
+            saved_cats.update(cats)
+            saved_ents.update(ents)
+        elif itype == "dismissed":
+            dismissed_cats.update(cats)
+            dismissed_ents.update(ents)
+
+    # Saved signals take precedence over dismissed signals for shared tags
+    dismissed_cats -= saved_cats
+    dismissed_ents -= saved_ents
+    return saved_cats, saved_ents, dismissed_cats, dismissed_ents, followed_topics
+
+
+def _score_personalized_event(
+    event: DiscoveryEvent,
+    *,
+    interaction: InteractionType | None,
+    saved_cats: set[str],
+    saved_ents: set[str],
+    dismissed_cats: set[str],
+    dismissed_ents: set[str],
+    followed_topics: list[str],
+) -> tuple[float, list[str]]:
+    """Rule-based personalized ranking score with explainable reasons."""
+    base = (
+        0.45 * float(event.importance_score or 0.0)
+        + 0.35 * float(event.trending_score or 0.0)
+        + 0.20 * float(event.content_opportunity_score or 0.0)
+    )
+    boost = 0.0
+    reasons: list[str] = []
+
+    matched_topics = [t for t in followed_topics if _event_matches_topic(event, t)]
+    if matched_topics:
+        boost += 0.25
+        reasons.append(f"Followed topic: {matched_topics[0]}")
+
+    ev_cats = {c.lower() for c in (event.categories or []) if c}
+    if event.primary_category:
+        ev_cats.add(event.primary_category.lower())
+    ev_ents = {e.lower() for e in (event.entities or []) if e}
+
+    if ev_ents & saved_ents:
+        boost += 0.25
+        sample_ent = next((e for e in (event.entities or []) if e.lower() in saved_ents), "topic")
+        reasons.append(f"Matches saved entity: {sample_ent}")
+    elif ev_cats & saved_cats:
+        boost += 0.20
+        reasons.append(f"Matches saved category: {event.primary_category}")
+
+    if interaction == "saved":
+        boost += 0.10
+        reasons.append("Saved by you")
+
+    if ev_ents & dismissed_ents:
+        boost -= 0.25
+    elif ev_cats & dismissed_cats:
+        boost -= 0.20
+
+    if interaction == "dismissed":
+        boost -= 0.50
+
+    if not reasons:
+        reasons.append("High importance and trending score")
+
+    score = round(max(0.0, min(1.0, base + boost)), 4)
+    return score, reasons
+
+
+def _sort_key(
+    event: DiscoveryEvent,
+    sort: SortMode,
+    personalized_scores: dict[uuid.UUID, tuple[float, list[str]]] | None = None,
+) -> tuple[float, float]:
     created_ts = (_ensure_utc(event.created_at) or datetime.min.replace(tzinfo=UTC)).timestamp()
     pub_dt = _ensure_utc(event.latest_published_at or event.earliest_published_at)
     latest_ts = pub_dt.timestamp() if pub_dt is not None else created_ts
+    if sort == "recommended" and personalized_scores is not None:
+        rec_score = personalized_scores.get(event.id, (0.0, []))[0]
+        return (rec_score, latest_ts)
     if sort == "trending":
         return (float(event.trending_score or 0.0), latest_ts)
     if sort == "important":
@@ -152,6 +282,8 @@ def list_discoveries_feed(
     min_importance: float | None = None,
     followed_topic: str | None = None,
     followed_only: bool = False,
+    saved_only: bool = False,
+    include_dismissed: bool = False,
     sort: SortMode = "latest",
 ) -> DiscoveryFeedResponse:
     """Query, filter, sort, and cursor-paginate discovery events for a workspace."""
@@ -165,23 +297,44 @@ def list_discoveries_feed(
     for ev in events:
         _ = ev.attributions
 
-    followed_topics: list[str] = []
-    if followed_only:
-        followed_topics = [
-            tf.topic
-            for tf in db.scalars(
-                select(TopicFollow).where(
-                    TopicFollow.workspace_id == workspace_id,
-                    TopicFollow.user_id == user_id,
-                )
-            ).all()
-        ]
+    interactions = _load_user_interactions_map(db, workspace_id=workspace_id, user_id=user_id)
+    followed_topics = [
+        tf.topic
+        for tf in db.scalars(
+            select(TopicFollow).where(
+                TopicFollow.workspace_id == workspace_id,
+                TopicFollow.user_id == user_id,
+            )
+        ).all()
+    ]
+
+    saved_cats, saved_ents, dismissed_cats, dismissed_ents, _ = _build_preference_signals(
+        events, interactions, followed_topics
+    )
+    personalized_scores: dict[uuid.UUID, tuple[float, list[str]]] = {
+        ev.id: _score_personalized_event(
+            ev,
+            interaction=interactions.get(ev.id),
+            saved_cats=saved_cats,
+            saved_ents=saved_ents,
+            dismissed_cats=dismissed_cats,
+            dismissed_ents=dismissed_ents,
+            followed_topics=followed_topics,
+        )
+        for ev in events
+    }
 
     from_utc = _ensure_utc(date_from)
     to_utc = _ensure_utc(date_to)
 
     filtered: list[DiscoveryEvent] = []
     for ev in events:
+        itype = interactions.get(ev.id)
+        if saved_only and itype != "saved":
+            continue
+        if not include_dismissed and itype == "dismissed":
+            continue
+
         if category:
             cat_lower = category.strip().lower()
             cats = [c.lower() for c in (ev.categories or [])]
@@ -208,7 +361,7 @@ def list_discoveries_feed(
 
         filtered.append(ev)
 
-    filtered.sort(key=lambda e: _sort_key(e, sort), reverse=True)
+    filtered.sort(key=lambda e: _sort_key(e, sort, personalized_scores), reverse=True)
 
     total_count = len(filtered)
     page_items = filtered[offset : offset + limit]
@@ -216,7 +369,15 @@ def list_discoveries_feed(
     next_cursor = _encode_cursor(offset + limit) if has_more else None
 
     return DiscoveryFeedResponse(
-        items=[serialize_discovery_card(ev) for ev in page_items],
+        items=[
+            serialize_discovery_card(
+                ev,
+                user_interaction=interactions.get(ev.id),
+                recommendation_score=personalized_scores[ev.id][0],
+                recommendation_reasons=personalized_scores[ev.id][1],
+            )
+            for ev in page_items
+        ],
         next_cursor=next_cursor,
         has_more=has_more,
         total_count=total_count,
@@ -380,3 +541,221 @@ def unfollow_topic(
         db.delete(existing)
         db.commit()
     return {"unfollowed": True}
+
+
+def record_discovery_interaction(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    discovery_id: uuid.UUID,
+    interaction_type: InteractionType,
+) -> DiscoveryInteractionResponse:
+    """Record or update a user's save/dismiss interaction for a discovery event."""
+    get_workspace_discovery_or_404(db, workspace_id=workspace_id, discovery_id=discovery_id)
+    existing = db.scalar(
+        select(DiscoveryInteraction).where(
+            DiscoveryInteraction.workspace_id == workspace_id,
+            DiscoveryInteraction.user_id == user_id,
+            DiscoveryInteraction.discovery_event_id == discovery_id,
+        )
+    )
+    if existing is not None:
+        existing.interaction_type = interaction_type
+        db.commit()
+        db.refresh(existing)
+        return DiscoveryInteractionResponse.model_validate(existing)
+
+    interaction = DiscoveryInteraction(
+        workspace_id=workspace_id,
+        user_id=user_id,
+        discovery_event_id=discovery_id,
+        interaction_type=interaction_type,
+    )
+    db.add(interaction)
+    db.commit()
+    db.refresh(interaction)
+    return DiscoveryInteractionResponse.model_validate(interaction)
+
+
+def get_search_suggestions(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    query: str,
+    limit: int = 8,
+) -> SearchSuggestionsResponse:
+    """Return autocomplete suggestions across categories, followed topics, entities, and titles."""
+    cleaned = query.strip()
+    needle = cleaned.lower()
+
+    events = list(
+        db.scalars(select(DiscoveryEvent).where(DiscoveryEvent.workspace_id == workspace_id)).all()
+    )
+    interactions = _load_user_interactions_map(db, workspace_id=workspace_id, user_id=user_id)
+    followed_topics = [
+        tf.topic
+        for tf in db.scalars(
+            select(TopicFollow).where(
+                TopicFollow.workspace_id == workspace_id,
+                TopicFollow.user_id == user_id,
+            )
+        ).all()
+    ]
+
+    candidates: list[tuple[int, SearchSuggestionItem]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(
+        text: str,
+        kind: Literal["topic", "entity", "category", "discovery"],
+        discovery_id: uuid.UUID | None = None,
+    ) -> None:
+        val = text.strip()
+        if not val:
+            return
+        lower_val = val.lower()
+        key = (lower_val, kind)
+        if key in seen:
+            return
+        if needle:
+            if lower_val.startswith(needle):
+                rank = 0
+            elif needle in lower_val:
+                rank = 1
+            else:
+                return
+        else:
+            rank = 2
+        seen.add(key)
+        candidates.append(
+            (rank, SearchSuggestionItem(text=val, kind=kind, discovery_id=discovery_id))
+        )
+
+    for topic in followed_topics:
+        _add(topic, "topic")
+    for cat in DISCOVERY_CATEGORIES:
+        _add(cat, "category")
+    for ev in events:
+        if interactions.get(ev.id) == "dismissed":
+            continue
+        for ent in ev.entities or []:
+            _add(ent, "entity")
+        _add(ev.title, "discovery", ev.id)
+
+    kind_priority = {"topic": 0, "entity": 1, "category": 2, "discovery": 3}
+    candidates.sort(
+        key=lambda item: (item[0], kind_priority.get(item[1].kind, 9), item[1].text.lower())
+    )
+    return SearchSuggestionsResponse(
+        query=cleaned,
+        suggestions=[item[1] for item in candidates[:limit]],
+    )
+
+
+def search_discoveries(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    query: str,
+    cursor: str | None = None,
+    limit: int = 20,
+    category: str | None = None,
+    include_dismissed: bool = False,
+) -> DiscoverySearchResponse:
+    """Search discovery events across title, summary, categories, entities, and sources."""
+    offset = _decode_cursor(cursor)
+    cleaned = query.strip()
+    tokens = [tok.lower() for tok in cleaned.split() if tok.strip()]
+
+    events = list(
+        db.scalars(select(DiscoveryEvent).where(DiscoveryEvent.workspace_id == workspace_id)).all()
+    )
+    for ev in events:
+        _ = ev.attributions
+
+    interactions = _load_user_interactions_map(db, workspace_id=workspace_id, user_id=user_id)
+    followed_topics = [
+        tf.topic
+        for tf in db.scalars(
+            select(TopicFollow).where(
+                TopicFollow.workspace_id == workspace_id,
+                TopicFollow.user_id == user_id,
+            )
+        ).all()
+    ]
+    saved_cats, saved_ents, dismissed_cats, dismissed_ents, _ = _build_preference_signals(
+        events, interactions, followed_topics
+    )
+
+    scored_matches: list[tuple[int, float, DiscoveryEvent, float, list[str]]] = []
+    for ev in events:
+        itype = interactions.get(ev.id)
+        if not include_dismissed and itype == "dismissed":
+            continue
+
+        if category:
+            cat_lower = category.strip().lower()
+            cats = [c.lower() for c in (ev.categories or [])]
+            if (ev.primary_category or "").lower() != cat_lower and cat_lower not in cats:
+                continue
+
+        title_l = (ev.title or "").lower()
+        summary_l = (ev.summary or "").lower()
+        cats_l = " ".join([ev.primary_category or "", *(ev.categories or [])]).lower()
+        ents_l = " ".join(ev.entities or []).lower()
+        pubs_l = " ".join(
+            f"{a.publisher or ''} {a.source_identity or ''}" for a in (ev.attributions or [])
+        ).lower()
+        full_haystack = f"{title_l} {summary_l} {cats_l} {ents_l} {pubs_l}"
+
+        if tokens and not all(tok in full_haystack for tok in tokens):
+            continue
+
+        relevance = 0
+        if cleaned:
+            q_lower = cleaned.lower()
+            if q_lower in title_l:
+                relevance += 4
+            if q_lower in ents_l or q_lower in cats_l:
+                relevance += 3
+            for tok in tokens:
+                if tok in title_l:
+                    relevance += 2
+                elif tok in ents_l or tok in cats_l:
+                    relevance += 1
+
+        rec_score, rec_reasons = _score_personalized_event(
+            ev,
+            interaction=itype,
+            saved_cats=saved_cats,
+            saved_ents=saved_ents,
+            dismissed_cats=dismissed_cats,
+            dismissed_ents=dismissed_ents,
+            followed_topics=followed_topics,
+        )
+        scored_matches.append((relevance, rec_score, ev, rec_score, rec_reasons))
+
+    scored_matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    total_count = len(scored_matches)
+    page = scored_matches[offset : offset + limit]
+    has_more = (offset + limit) < total_count
+    next_cursor = _encode_cursor(offset + limit) if has_more else None
+
+    return DiscoverySearchResponse(
+        query=cleaned,
+        items=[
+            serialize_discovery_card(
+                item[2],
+                user_interaction=interactions.get(item[2].id),
+                recommendation_score=item[3],
+                recommendation_reasons=item[4],
+            )
+            for item in page
+        ],
+        next_cursor=next_cursor,
+        has_more=has_more,
+        total_count=total_count,
+    )

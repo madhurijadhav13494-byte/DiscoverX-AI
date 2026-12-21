@@ -66,6 +66,15 @@ export interface DiscoveryCardItem extends DiscoveryEventItem {
   published_at: string | null;
   source_identity: string | null;
   verification_status: string | null;
+  user_interaction?: "saved" | "dismissed" | null;
+  recommendation_score?: number | null;
+  recommendation_reasons?: string[];
+}
+
+export interface SearchSuggestionItem {
+  text: string;
+  kind: "topic" | "entity" | "category" | "discovery";
+  discovery_id: string | null;
 }
 
 export interface DiscoveryFeedResponse {
@@ -111,7 +120,7 @@ export interface FollowedTopicItem {
   created_at: string;
 }
 
-type SortMode = "latest" | "trending" | "important";
+type SortMode = "latest" | "trending" | "important" | "recommended";
 
 export function DiscoveryEventsList({ events }: { events: DiscoveryEventItem[] }) {
   return (
@@ -190,8 +199,14 @@ export function DiscoveryEventsPanel() {
   const [dateTo, setDateTo] = useState("");
   const [minImportance, setMinImportance] = useState("");
   const [followedOnly, setFollowedOnly] = useState(false);
+  const [savedOnly, setSavedOnly] = useState(false);
   const [topicInput, setTopicInput] = useState("");
   const [followedTopics, setFollowedTopics] = useState<FollowedTopicItem[]>([]);
+
+  const [searchInput, setSearchInput] = useState("");
+  const [activeSearchQuery, setActiveSearchQuery] = useState("");
+  const [suggestions, setSuggestions] = useState<SearchSuggestionItem[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
 
   const [detail, setDetail] = useState<DiscoveryDetailData | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -200,25 +215,44 @@ export function DiscoveryEventsPanel() {
 
   const buildFeedUrl = useCallback(
     (cursorValue?: string | null) => {
+      const params = new URLSearchParams();
+      params.set("limit", "10");
+      if (cursorValue) params.set("cursor", cursorValue);
+      if (category) params.set("category", category);
+
+      if (activeSearchQuery.trim()) {
+        params.set("q", activeSearchQuery.trim());
+        return `/api/v1/search?${params.toString()}`;
+      }
+
       const endpoint =
         sort === "latest"
           ? "/api/v1/discoveries/latest"
           : sort === "trending"
             ? "/api/v1/discoveries/trending"
-            : "/api/v1/discoveries/important";
+            : sort === "important"
+              ? "/api/v1/discoveries/important"
+              : "/api/v1/discoveries/recommended";
 
-      const params = new URLSearchParams();
-      params.set("limit", "10");
-      if (cursorValue) params.set("cursor", cursorValue);
-      if (category) params.set("category", category);
       if (sourceFilter.trim()) params.set("source", sourceFilter.trim());
       if (dateFrom) params.set("date_from", new Date(dateFrom).toISOString());
       if (dateTo) params.set("date_to", new Date(dateTo).toISOString());
       if (minImportance) params.set("min_importance", minImportance);
       if (followedOnly) params.set("followed_only", "true");
+      if (savedOnly) params.set("saved_only", "true");
       return `${endpoint}?${params.toString()}`;
     },
-    [sort, category, sourceFilter, dateFrom, dateTo, minImportance, followedOnly]
+    [
+      sort,
+      category,
+      sourceFilter,
+      dateFrom,
+      dateTo,
+      minImportance,
+      followedOnly,
+      savedOnly,
+      activeSearchQuery,
+    ]
   );
 
   const loadFeed = useCallback(
@@ -345,6 +379,73 @@ export function DiscoveryEventsPanel() {
     }
   };
 
+  const handleSearchInputChange = async (value: string) => {
+    setSearchInput(value);
+    if (!token || !value.trim()) {
+      setSuggestions([]);
+      setShowSuggestions(false);
+      if (!value.trim() && activeSearchQuery) {
+        setActiveSearchQuery("");
+      }
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/v1/search/suggestions?q=${encodeURIComponent(value.trim())}&limit=6`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { suggestions: SearchSuggestionItem[] };
+        setSuggestions(data.suggestions);
+        setShowSuggestions(data.suggestions.length > 0);
+      }
+    } catch {
+      // ignore suggestion fetch errors
+    }
+  };
+
+  const handleExecuteSearch = (queryText?: string) => {
+    const nextQuery = (queryText ?? searchInput).trim();
+    setSearchInput(nextQuery);
+    setActiveSearchQuery(nextQuery);
+    setShowSuggestions(false);
+  };
+
+  const handleInteraction = async (
+    discoveryId: string,
+    action: "save" | "dismiss"
+  ) => {
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/v1/discoveries/${discoveryId}/${action}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setErrorMessage(`Failed to ${action} discovery`);
+        return;
+      }
+      if (action === "dismiss") {
+        setItems((prev) => prev.filter((item) => item.id !== discoveryId));
+        setTotalCount((prev) => Math.max(0, prev - 1));
+      } else {
+        setItems((prev) =>
+          prev.map((item) =>
+            item.id === discoveryId ? { ...item, user_interaction: "saved" } : item
+          )
+        );
+      }
+      if (sort === "recommended") {
+        void loadFeed(token);
+      }
+    } catch {
+      setErrorMessage("Backend API is unreachable");
+    }
+  };
+
   useEffect(() => {
     const saved =
       typeof window !== "undefined" ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
@@ -374,8 +475,8 @@ export function DiscoveryEventsPanel() {
           Discovery Feed &amp; Scoring
         </h2>
         {token && (
-          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-            {(["latest", "trending", "important"] as const).map((mode) => (
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            {(["latest", "trending", "important", "recommended"] as const).map((mode) => (
               <button
                 key={mode}
                 type="button"
@@ -637,6 +738,112 @@ export function DiscoveryEventsPanel() {
         </div>
       ) : (
         <>
+          <div style={{ position: "relative", display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <input
+              type="text"
+              aria-label="Search discoveries"
+              data-testid="discover-search-input"
+              placeholder="Search discoveries, topics, or entities..."
+              value={searchInput}
+              onChange={(e) => void handleSearchInputChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  handleExecuteSearch();
+                }
+              }}
+              style={{
+                flex: "1 1 260px",
+                padding: "8px 10px",
+                borderRadius: theme.radii.sm,
+                border: `1px solid ${theme.colors.border}`,
+              }}
+            />
+            <button
+              type="button"
+              data-testid="discover-search-btn"
+              onClick={() => handleExecuteSearch()}
+              style={{
+                padding: "8px 14px",
+                borderRadius: theme.radii.sm,
+                border: "none",
+                backgroundColor: theme.colors.primary,
+                color: theme.colors.surface,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Search
+            </button>
+            {activeSearchQuery && (
+              <button
+                type="button"
+                data-testid="discover-search-clear"
+                onClick={() => {
+                  setSearchInput("");
+                  setActiveSearchQuery("");
+                  setSuggestions([]);
+                  setShowSuggestions(false);
+                }}
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: theme.radii.sm,
+                  border: `1px solid ${theme.colors.border}`,
+                  backgroundColor: theme.colors.surfaceMuted,
+                  color: theme.colors.primary,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Clear
+              </button>
+            )}
+
+            {showSuggestions && suggestions.length > 0 && (
+              <div
+                data-testid="discover-search-suggestions"
+                style={{
+                  position: "absolute",
+                  top: "100%",
+                  left: 0,
+                  right: 0,
+                  zIndex: 20,
+                  marginTop: "4px",
+                  borderRadius: theme.radii.sm,
+                  border: `1px solid ${theme.colors.border}`,
+                  backgroundColor: theme.colors.surface,
+                  boxShadow: "0 4px 12px rgba(0, 0, 0, 0.08)",
+                  display: "grid",
+                }}
+              >
+                {suggestions.map((sug, idx) => (
+                  <button
+                    key={`${sug.kind}-${sug.text}-${idx}`}
+                    type="button"
+                    data-testid={`discover-suggestion-${idx}`}
+                    onClick={() => handleExecuteSearch(sug.text)}
+                    style={{
+                      textAlign: "left",
+                      padding: "8px 12px",
+                      border: "none",
+                      borderBottom: `1px solid ${theme.colors.border}`,
+                      backgroundColor: "transparent",
+                      cursor: "pointer",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: "0.85rem",
+                      color: theme.colors.text,
+                    }}
+                  >
+                    <span>{sug.text}</span>
+                    <span style={{ fontSize: "0.75rem", color: theme.colors.textMuted }}>
+                      {sug.kind}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div
             data-testid="discover-filters"
             style={{
@@ -722,6 +929,24 @@ export function DiscoveryEventsPanel() {
                 onChange={(e) => setFollowedOnly(e.target.checked)}
               />
               Followed topics only
+            </label>
+
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "0.85rem",
+                color: theme.colors.text,
+              }}
+            >
+              <input
+                type="checkbox"
+                data-testid="filter-saved-only"
+                checked={savedOnly}
+                onChange={(e) => setSavedOnly(e.target.checked)}
+              />
+              Saved only
             </label>
           </div>
 
@@ -813,24 +1038,75 @@ export function DiscoveryEventsPanel() {
                         {card.title}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      data-testid={`open-discovery-detail-${card.id}`}
-                      onClick={() => void openDetail(token, card.id)}
-                      style={{
-                        padding: "6px 12px",
-                        borderRadius: theme.radii.sm,
-                        border: `1px solid ${theme.colors.border}`,
-                        backgroundColor: theme.colors.surfaceMuted,
-                        color: theme.colors.primary,
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Inspect detail
-                    </button>
+                    <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        data-testid={`save-discovery-${card.id}`}
+                        onClick={() => void handleInteraction(card.id, "save")}
+                        style={{
+                          padding: "6px 10px",
+                          borderRadius: theme.radii.sm,
+                          border: `1px solid ${theme.colors.border}`,
+                          backgroundColor:
+                            card.user_interaction === "saved"
+                              ? theme.colors.primary
+                              : theme.colors.surface,
+                          color:
+                            card.user_interaction === "saved"
+                              ? theme.colors.surface
+                              : theme.colors.primary,
+                          fontSize: "0.8rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {card.user_interaction === "saved" ? "Saved" : "Save"}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`dismiss-discovery-${card.id}`}
+                        onClick={() => void handleInteraction(card.id, "dismiss")}
+                        style={{
+                          padding: "6px 10px",
+                          borderRadius: theme.radii.sm,
+                          border: `1px solid ${theme.colors.border}`,
+                          backgroundColor: theme.colors.surfaceMuted,
+                          color: theme.colors.textMuted,
+                          fontSize: "0.8rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`open-discovery-detail-${card.id}`}
+                        onClick={() => void openDetail(token, card.id)}
+                        style={{
+                          padding: "6px 12px",
+                          borderRadius: theme.radii.sm,
+                          border: `1px solid ${theme.colors.border}`,
+                          backgroundColor: theme.colors.surfaceMuted,
+                          color: theme.colors.primary,
+                          fontSize: "0.8rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Inspect detail
+                      </button>
+                    </div>
                   </div>
+
+                  {card.recommendation_reasons && card.recommendation_reasons.length > 0 && sort === "recommended" && (
+                    <div
+                      data-testid={`recommendation-reason-${card.id}`}
+                      style={{ fontSize: "0.78rem", color: theme.colors.accent, fontWeight: 500 }}
+                    >
+                      Recommended: {card.recommendation_reasons.join(" · ")}
+                    </div>
+                  )}
 
                   {card.summary && (
                     <p style={{ margin: 0, fontSize: "0.85rem", color: theme.colors.text }}>

@@ -108,3 +108,37 @@ class TopicFollow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         index=True,
     )
     topic: Mapped[str] = mapped_column(String(120), nullable=False)
+
+
+class DiscoveryInteraction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """User save/dismiss interaction on a discovery event for personalization."""
+
+    __tablename__ = "discovery_interactions"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "user_id",
+            "discovery_event_id",
+            name="uq_discovery_interactions_ws_user_event",
+        ),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    discovery_event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("discovery_events.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    interaction_type: Mapped[str] = mapped_column(String(32), nullable=False)
