@@ -8,16 +8,24 @@ echo "Checking API /health at ${API_URL}/health"
 curl -fsS "${API_URL}/health" | grep -q '"status":"ok"'
 
 echo "Checking API /ready at ${API_URL}/ready"
-curl -fsS "${API_URL}/ready" | grep -q '"status":"ready"'
+ready_payload="$(curl -fsS "${API_URL}/ready")"
+echo "${ready_payload}" | grep -q '"status":"ready"'
+echo "${ready_payload}" | grep -q '"postgres":"ok"'
+echo "${ready_payload}" | grep -q '"redis":"ok"'
+echo "${ready_payload}" | grep -q '"minio":"ok"'
 
 echo "Checking API /system/status at ${API_URL}/system/status"
 curl -fsS "${API_URL}/system/status" | grep -q '"status":"ok"'
 curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0002_identity_tables"'
 curl -fsS "${API_URL}/system/status" | grep -q '"migration_current":true'
 
-echo "Checking API /metrics and correlation ID headers"
+echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
 curl -fsS "${API_URL}/metrics" | grep -q 'http_requests_total'
-curl -fsS -D - -o /dev/null -H "X-Correlation-ID: smoke-corr-001" "${API_URL}/health" | grep -qi 'X-Correlation-ID: smoke-corr-001'
+health_headers="$(curl -fsS -D - -o /dev/null -H "X-Correlation-ID: smoke-corr-001" "${API_URL}/health")"
+echo "${health_headers}" | grep -qi 'X-Correlation-ID: smoke-corr-001'
+echo "${health_headers}" | grep -qi 'X-Content-Type-Options: nosniff'
+echo "${health_headers}" | grep -qi 'X-Frame-Options: DENY'
+curl -fsS -D - -o /dev/null "${API_URL}/system/status" | grep -qi 'X-RateLimit-Limit:'
 
 echo "Checking protected identity endpoint rejects unauthenticated requests with structured error"
 unauth_code="$(curl -sS -o /dev/null -w "%{http_code}" "${API_URL}/api/v1/identity/me")"

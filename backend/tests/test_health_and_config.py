@@ -30,13 +30,14 @@ def test_ready_returns_200_when_dependencies_are_healthy() -> None:
     with (
         patch("app.main.check_postgres", return_value=True),
         patch("app.main.check_redis", return_value=True),
+        patch("app.main.check_minio", return_value=True),
     ):
         response = client.get("/ready")
 
     assert response.status_code == 200
     assert response.json() == {
         "status": "ready",
-        "checks": {"postgres": "ok", "redis": "ok"},
+        "checks": {"postgres": "ok", "redis": "ok", "minio": "ok"},
     }
 
 
@@ -48,13 +49,33 @@ def test_ready_returns_503_when_dependency_is_unavailable() -> None:
     with (
         patch("app.main.check_postgres", return_value=True),
         patch("app.main.check_redis", return_value=False),
+        patch("app.main.check_minio", return_value=True),
     ):
         response = client.get("/ready")
 
     assert response.status_code == 503
     assert response.json() == {
         "status": "not_ready",
-        "checks": {"postgres": "ok", "redis": "unavailable"},
+        "checks": {"postgres": "ok", "redis": "unavailable", "minio": "ok"},
+    }
+
+
+def test_ready_returns_503_when_object_storage_is_unavailable() -> None:
+    settings = Settings(environment="test")
+    app = create_app(settings)
+    client = TestClient(app)
+
+    with (
+        patch("app.main.check_postgres", return_value=True),
+        patch("app.main.check_redis", return_value=True),
+        patch("app.main.check_minio", return_value=False),
+    ):
+        response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "not_ready",
+        "checks": {"postgres": "ok", "redis": "ok", "minio": "unavailable"},
     }
 
 

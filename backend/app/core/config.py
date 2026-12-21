@@ -29,14 +29,21 @@ class Settings(BaseSettings):
         default="redis://redis:6379/0",
         min_length=1,
     )
+    redis_connect_timeout_seconds: float = Field(default=2.0, gt=0.0, le=30.0)
+    redis_socket_timeout_seconds: float = Field(default=2.0, gt=0.0, le=30.0)
 
     minio_endpoint: str = Field(default="minio:9000", min_length=1)
     minio_access_key: str = Field(default="minioadmin", min_length=1)
     minio_secret_key: str = Field(default="minioadmin", min_length=1)
     minio_secure: bool = False
     minio_bucket: str = Field(default="discoverx-media", min_length=1)
+    s3_region: str = Field(default="us-east-1", min_length=1)
+    s3_timeout_seconds: float = Field(default=2.0, gt=0.0, le=60.0)
 
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+    rate_limit_enabled: bool = True
+    rate_limit_requests: int = Field(default=120, ge=1)
+    rate_limit_window_seconds: int = Field(default=60, ge=1)
 
     jwt_secret_key: str = Field(
         default="dev-insecure-change-me-in-production-32bytes",

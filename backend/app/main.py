@@ -1,14 +1,15 @@
-import urllib.request
 from typing import Any
 
 import psycopg
-import redis
 from fastapi import FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import Settings, get_settings
 from app.core.errors import CorrelationIdMiddleware, register_exception_handlers
 from app.core.logging import RequestLoggingMiddleware, configure_logging
+from app.core.redis import ping_redis
+from app.core.s3 import ping_s3
+from app.core.security import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core.telemetry import configure_telemetry
 from app.db.session import get_alembic_status
 from app.modules.identity.router import router as identity_router
@@ -27,24 +28,28 @@ def check_postgres(database_url: str) -> bool:
         return False
 
 
-def check_redis(redis_url: str) -> bool:
+def check_redis(redis_url: str, *, timeout_seconds: float = 2.0) -> bool:
     """Verify Redis connectivity with a short timeout."""
-    try:
-        client = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
-        return bool(client.ping())
-    except Exception:
-        return False
+    cfg = get_settings().model_copy(
+        update={
+            "redis_url": redis_url,
+            "redis_connect_timeout_seconds": timeout_seconds,
+            "redis_socket_timeout_seconds": timeout_seconds,
+        }
+    )
+    return ping_redis(cfg)
 
 
-def check_minio(endpoint: str, secure: bool = False) -> bool:
-    """Verify MinIO object storage liveness with a short timeout."""
-    scheme = "https" if secure else "http"
-    url = f"{scheme}://{endpoint}/minio/health/live"
-    try:
-        with urllib.request.urlopen(url, timeout=2) as resp:  # noqa: S310
-            return 200 <= resp.status < 300
-    except Exception:
-        return False
+def check_minio(endpoint: str, secure: bool = False, *, timeout_seconds: float = 2.0) -> bool:
+    """Verify MinIO/S3 object storage liveness with a short timeout."""
+    cfg = get_settings().model_copy(
+        update={
+            "minio_endpoint": endpoint,
+            "minio_secure": secure,
+            "s3_timeout_seconds": timeout_seconds,
+        }
+    )
+    return ping_s3(cfg)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -64,9 +69,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=cfg.cors_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-Correlation-ID",
+            "X-Request-ID",
+            "X-Workspace-ID",
+            "Idempotency-Key",
+        ],
+        expose_headers=[
+            "X-Correlation-ID",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "X-RateLimit-Reset",
+            "Retry-After",
+        ],
     )
+    application.add_middleware(RateLimitMiddleware, settings=cfg)
+    application.add_middleware(SecurityHeadersMiddleware, settings=cfg)
     application.add_middleware(TenantContextMiddleware, settings=cfg)
     application.add_middleware(RequestLoggingMiddleware)
     configure_telemetry(application, cfg)
@@ -86,7 +107,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def ready(response: Response) -> dict[str, Any]:
         pg_ok = check_postgres(cfg.database_url)
         redis_ok = check_redis(cfg.redis_url)
-        all_ready = pg_ok and redis_ok
+        minio_ok = check_minio(cfg.minio_endpoint, cfg.minio_secure)
+        all_ready = pg_ok and redis_ok and minio_ok
 
         if not all_ready:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -96,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "checks": {
                 "postgres": "ok" if pg_ok else "unavailable",
                 "redis": "ok" if redis_ok else "unavailable",
+                "minio": "ok" if minio_ok else "unavailable",
             },
         }
 
