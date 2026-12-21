@@ -7,6 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import BadRequestError, NotFoundError
+from app.modules.billing.service import (
+    OPERATION_CREDIT_COSTS,
+    enforce_credits,
+    record_ai_usage,
+)
 from app.modules.content.models import ContentProject, Script, ScriptVersion
 from app.modules.content.schemas import (
     ContentProjectCreate,
@@ -517,6 +522,12 @@ def get_content_project(
 ) -> ContentProjectResponse:
     """Return a single content project in the active workspace."""
     project = _get_project_in_workspace(db, workspace_id=workspace_id, project_id=project_id)
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS["script_generation"],
+        operation_type="script_generation",
+    )
     return _to_project_response(project)
 
 
@@ -530,6 +541,12 @@ def generate_script_for_project(
 ) -> ScriptResponse:
     """Generate a full structured script for a content project and save version 1."""
     project = _get_project_in_workspace(db, workspace_id=workspace_id, project_id=project_id)
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS["script_generation"],
+        operation_type="script_generation",
+    )
 
     report_id = payload.research_report_id or project.research_report_id
     report: ResearchReport | None = None
@@ -615,6 +632,19 @@ def generate_script_for_project(
         edited_by_user_id=user_id,
     )
     project.status = "script_ready"
+    record_ai_usage(
+        db,
+        workspace_id=workspace_id,
+        user_id=user_id,
+        operation_type="script_generation",
+        resource_id=str(script.id),
+        model_name=script.model_name,
+        input_tokens=script.input_tokens,
+        output_tokens=script.output_tokens,
+        credits_charged=OPERATION_CREDIT_COSTS["script_generation"],
+        estimated_cost_usd=script.estimated_cost_usd,
+        commit=False,
+    )
     db.commit()
     db.refresh(script)
     return _to_script_response(db, script)
@@ -643,6 +673,12 @@ def get_script(
 ) -> ScriptResponse:
     """Return a single script in the active workspace."""
     script = _get_script_in_workspace(db, workspace_id=workspace_id, script_id=script_id)
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS["script_regeneration"],
+        operation_type="script_regeneration",
+    )
     return _to_script_response(db, script)
 
 
@@ -656,6 +692,12 @@ def update_script(
 ) -> ScriptResponse:
     """Edit one or more script sections and record a new ScriptVersion."""
     script = _get_script_in_workspace(db, workspace_id=workspace_id, script_id=script_id)
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS["script_regeneration"],
+        operation_type="script_regeneration",
+    )
     updates = payload.model_dump(exclude_unset=True)
     change_summary = updates.pop("change_summary", None)
 
@@ -701,6 +743,12 @@ def regenerate_script_section(
 ) -> ScriptResponse:
     """Regenerate a single script section and save a new ScriptVersion."""
     script = _get_script_in_workspace(db, workspace_id=workspace_id, script_id=script_id)
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS["script_regeneration"],
+        operation_type="script_regeneration",
+    )
     project = _get_project_in_workspace(
         db, workspace_id=workspace_id, project_id=script.content_project_id
     )
@@ -748,6 +796,19 @@ def regenerate_script_section(
         change_summary=payload.instructions or f"Regenerated {section} section",
         edited_by_user_id=user_id,
     )
+    record_ai_usage(
+        db,
+        workspace_id=workspace_id,
+        user_id=user_id,
+        operation_type="script_regeneration",
+        resource_id=str(script.id),
+        model_name=script.model_name,
+        input_tokens=120,
+        output_tokens=180,
+        credits_charged=OPERATION_CREDIT_COSTS["script_regeneration"],
+        estimated_cost_usd=_estimate_cost_usd(120, 180),
+        commit=False,
+    )
     db.commit()
     db.refresh(script)
     return _to_script_response(db, script)
@@ -761,6 +822,12 @@ def list_script_versions(
 ) -> list[ScriptVersionResponse]:
     """Return full version history for a script ordered newest-first."""
     script = _get_script_in_workspace(db, workspace_id=workspace_id, script_id=script_id)
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS["script_regeneration"],
+        operation_type="script_regeneration",
+    )
     versions = db.scalars(
         select(ScriptVersion)
         .where(
@@ -782,6 +849,12 @@ def translate_script(
 ) -> ScriptResponse:
     """Create a translated script linked to the original script."""
     original = _get_script_in_workspace(db, workspace_id=workspace_id, script_id=script_id)
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS["script_translation"],
+        operation_type="script_translation",
+    )
     project = _get_project_in_workspace(
         db, workspace_id=workspace_id, project_id=original.content_project_id
     )
@@ -854,6 +927,19 @@ def translate_script(
         edited_by_user_id=user_id,
     )
     project.status = "translated"
+    record_ai_usage(
+        db,
+        workspace_id=workspace_id,
+        user_id=user_id,
+        operation_type="script_translation",
+        resource_id=str(translated_script.id),
+        model_name=translated_script.model_name,
+        input_tokens=translated_script.input_tokens,
+        output_tokens=translated_script.output_tokens,
+        credits_charged=OPERATION_CREDIT_COSTS["script_translation"],
+        estimated_cost_usd=translated_script.estimated_cost_usd,
+        commit=False,
+    )
     db.commit()
     db.refresh(translated_script)
     return _to_script_response(db, translated_script)

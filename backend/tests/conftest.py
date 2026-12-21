@@ -10,6 +10,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from app.core.config import Settings, get_settings
+from app.core.security import clear_rate_limit_memory_store
 from app.db.session import get_db, get_session_factory
 from app.main import create_app
 from app.modules.identity import (
@@ -124,6 +125,7 @@ def app_instance(
     seeded_db: tuple[sessionmaker[Session], dict[str, object]],
 ) -> Iterator[FastAPI]:
     """Build a FastAPI app wired to the seeded test database."""
+    clear_rate_limit_memory_store()
     session_factory, _ = seeded_db
     application = create_app(test_settings)
 

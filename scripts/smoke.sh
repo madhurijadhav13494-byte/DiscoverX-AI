@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0013_analytics_metrics"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0014_billing_subscriptions_usage"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -90,6 +90,9 @@ printf '%s\n' "${calendar_html}" | grep "content-calendar-section" >/dev/null
 
 echo "Checking Analytics UI at ${FRONTEND_URL}/analytics"
 curl -fsS "${FRONTEND_URL}/analytics" | grep "analytics-dashboard" >/dev/null
+
+echo "Checking Billing UI at ${FRONTEND_URL}/billing"
+curl -fsS "${FRONTEND_URL}/billing" | grep "billing-panel" >/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -535,6 +538,29 @@ curl -fsS "${API_URL}/api/v1/sources/${src_id}/history" \
 curl -fsS -X DELETE "${API_URL}/api/v1/sources/${src_id}" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" >/dev/null
+
+echo "Checking Subscription & Billing end-to-end flow at ${API_URL}"
+curl -fsS "${API_URL}/api/v1/billing/plans" | grep '"creator"' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/billing/checkout" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"plan_id":"creator","billing_interval":"monthly"}' | grep '"plan_id":"creator"' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/billing/upgrade" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"plan_id":"pro","billing_interval":"annual"}' | grep '"plan_id":"pro"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/billing/invoices" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"status":"paid"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/billing/usage" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"monthly_credit_limit":5000' >/dev/null
 
 echo "Checking Data Export & Secure Account Deletion at ${API_URL}"
 curl -fsS "${API_URL}/api/v1/identity/me/export" \

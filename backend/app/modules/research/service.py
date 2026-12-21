@@ -14,6 +14,11 @@ from sqlalchemy.orm import Session, selectinload, sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.errors import ConflictError, NotFoundError
 from app.db.session import get_session_factory
+from app.modules.billing.service import (
+    OPERATION_CREDIT_COSTS,
+    enforce_credits,
+    record_ai_usage,
+)
 from app.modules.discoveries.models import AgentRun
 from app.modules.research.models import ResearchJob, ResearchReport
 from app.modules.research.schemas import (
@@ -107,6 +112,14 @@ def enqueue_research_job(
         )
         if parent is None:
             raise NotFoundError("Parent research job not found in this workspace")
+
+    op_type = "research_followup" if payload.parent_job_id is not None else "research_report"
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS[op_type],
+        operation_type=op_type,
+    )
 
     job = ResearchJob(
         workspace_id=workspace_id,
@@ -583,6 +596,21 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
         job.estimated_cost_usd = cost_usd
         job.duration_ms = duration_ms
         job.completed_at = completed_at
+
+        op_type = "research_followup" if job.parent_job_id is not None else "research_report"
+        record_ai_usage(
+            db,
+            workspace_id=job.workspace_id,
+            user_id=job.requested_by_user_id,
+            operation_type=op_type,
+            resource_id=str(job.id),
+            model_name=job.model_name,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            credits_charged=OPERATION_CREDIT_COSTS[op_type],
+            estimated_cost_usd=cost_usd,
+            commit=False,
+        )
         db.commit()
         db.refresh(job)
         return job

@@ -18,6 +18,10 @@ PLAN_DEFINITIONS: dict[str, tuple[int, tuple[str, ...]]] = {
         2,
         ("discovery_basic", "scripts_basic", "data_export"),
     ),
+    "creator": (
+        5,
+        ("discovery_basic", "scripts_basic", "data_export", "video_studio"),
+    ),
     "pro": (
         15,
         (
@@ -27,6 +31,19 @@ PLAN_DEFINITIONS: dict[str, tuple[int, tuple[str, ...]]] = {
             "video_studio",
             "team_collaboration",
             "analytics_advanced",
+        ),
+    ),
+    "agency": (
+        100,
+        (
+            "discovery_basic",
+            "scripts_basic",
+            "data_export",
+            "video_studio",
+            "team_collaboration",
+            "analytics_advanced",
+            "api_access",
+            "sso",
         ),
     ),
     "enterprise": (

@@ -42,7 +42,7 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
     rate_limit_enabled: bool = True
-    rate_limit_requests: int = Field(default=120, ge=1)
+    rate_limit_requests: int = Field(default=1000, ge=1)
     rate_limit_window_seconds: int = Field(default=60, ge=1)
 
     jwt_secret_key: str = Field(
@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     video_default_render_provider: Literal["template", "generative_ai"] = "template"
     video_generative_provider_enabled: bool = False
     video_generative_provider_name: str = Field(default="runway-gen3", min_length=1)
+
+    billing_webhook_secret: str = Field(
+        default="dev-billing-webhook-secret-change-me",
+        min_length=16,
+    )
 
     @field_validator("database_url")
     @classmethod

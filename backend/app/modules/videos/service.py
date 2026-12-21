@@ -17,6 +17,11 @@ from app.core.config import Settings, get_settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.core.s3 import S3ClientError, s3_session
 from app.db.session import get_session_factory
+from app.modules.billing.service import (
+    OPERATION_CREDIT_COSTS,
+    enforce_credits,
+    record_ai_usage,
+)
 from app.modules.content.models import Script
 from app.modules.videos.models import VideoAsset, VideoJob
 from app.modules.videos.renderer import (
@@ -186,6 +191,18 @@ def enqueue_video_job(
             code="GENERATIVE_PROVIDER_DISABLED",
         )
 
+    op_type = (
+        "video_generation_generative_ai"
+        if render_provider == "generative_ai"
+        else "video_generation_template"
+    )
+    enforce_credits(
+        db,
+        workspace_id=workspace_id,
+        required_credits=OPERATION_CREDIT_COSTS[op_type],
+        operation_type=op_type,
+    )
+
     # Deduplicate aspect ratios preserving order
     aspect_ratios = list(dict.fromkeys(payload.aspect_ratios))
     overrides = [item.model_dump() for item in payload.asset_overrides]
@@ -351,6 +368,25 @@ def execute_video_job(
     job.error_message = err_msg
     job.status = "completed" if passed else "failed"
     job.completed_at = datetime.now(UTC)
+    if passed:
+        op_type = (
+            "video_generation_generative_ai"
+            if job.render_provider == "generative_ai"
+            else "video_generation_template"
+        )
+        record_ai_usage(
+            db,
+            workspace_id=job.workspace_id,
+            user_id=job.created_by_user_id,
+            operation_type=op_type,
+            resource_id=str(job.id),
+            model_name=job.model_name,
+            input_tokens=0,
+            output_tokens=0,
+            credits_charged=OPERATION_CREDIT_COSTS[op_type],
+            estimated_cost_usd=job.estimated_cost_usd,
+            commit=False,
+        )
     db.commit()
     return _get_job_for_workspace(db, workspace_id=job.workspace_id, job_id=job.id)
 
