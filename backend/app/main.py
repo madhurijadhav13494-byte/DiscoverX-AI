@@ -20,6 +20,7 @@ from app.modules.identity.router import router as identity_router
 from app.modules.identity.tenant import TenantContextMiddleware
 from app.modules.research.router import router as research_router
 from app.modules.sources.router import router as sources_router
+from app.modules.videos.router import router as videos_router
 
 
 def check_postgres(database_url: str) -> bool:
@@ -106,6 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(discoveries_search_router)
     application.include_router(research_router)
     application.include_router(content_router)
+    application.include_router(videos_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

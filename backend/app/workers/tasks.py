@@ -14,6 +14,7 @@ from app.modules.discoveries import models as _discoveries_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
 from app.modules.research import models as _research_models  # noqa: F401
 from app.modules.sources.models import Source
+from app.modules.videos import models as _videos_models  # noqa: F401
 from app.workers.base import BaseJobTask
 from app.workers.celery_app import celery_app
 
@@ -185,4 +186,22 @@ def run_research_job(self: BaseJobTask, *, job_id: str) -> dict[str, Any]:
             "job_id": str(job.id),
             "report_id": str(job.report.id) if job.report is not None else None,
             "total_tokens": job.total_tokens,
+        }
+
+
+@celery_app.task(name="app.worker.run_video_job", base=BaseJobTask, bind=True)
+def run_video_job(self: BaseJobTask, *, job_id: str) -> dict[str, Any]:
+    """Execute a queued video planning, rendering, and validation job."""
+    from app.modules.videos.service import execute_video_job
+
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        job = execute_video_job(db, job_id=uuid.UUID(job_id))
+        if job is None:
+            return {"status": "missing", "job_id": job_id}
+        return {
+            "status": job.status,
+            "job_id": str(job.id),
+            "validation_status": job.validation_status,
+            "outputs_count": len(job.render_outputs or []),
         }

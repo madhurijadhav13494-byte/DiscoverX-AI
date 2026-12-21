@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0010_content_projects_scripts"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0011_video_jobs_and_assets"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -76,6 +76,9 @@ curl -fsS "${FRONTEND_URL}/discover" | grep "discovery-events-panel" >/dev/null
 
 echo "Checking Research workspace UI at ${FRONTEND_URL}/research"
 curl -fsS "${FRONTEND_URL}/research" | grep "research-workspace-panel" >/dev/null
+
+echo "Checking Video Studio UI at ${FRONTEND_URL}/video-studio"
+curl -fsS "${FRONTEND_URL}/video-studio" | grep "video-studio-panel" >/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -352,6 +355,52 @@ curl -fsS -X POST "${API_URL}/api/v1/content/scripts/${script_id}/translate" \
   -H "X-Workspace-ID: ${team_ws_id}" \
   -H "Content-Type: application/json" \
   -d '{"target_language":"es"}' | grep "\"parent_script_id\":\"${script_id}\"" >/dev/null
+
+echo "Checking Video Generation, Validation, Preview, MP4 Export, and History at ${API_URL}"
+video_job="$(curl -fsS -X POST "${API_URL}/api/v1/videos/generate" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d "{\"script_id\":\"${script_id}\",\"aspect_ratios\":[\"16:9\",\"9:16\",\"1:1\"]}")"
+video_job_id="$(printf '%s' "${video_job}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+printf '%s\n' "${video_job}" | grep '"render_provider":"template"' >/dev/null
+
+video_status=""
+for _ in $(seq 1 20); do
+  v_status_payload="$(curl -fsS "${API_URL}/api/v1/videos/${video_job_id}/status" \
+    -H "Authorization: Bearer ${owner_jwt}" \
+    -H "X-Workspace-ID: ${team_ws_id}")"
+  video_status="$(printf '%s' "${v_status_payload}" | python3 -c "import sys, json; print(json.load(sys.stdin)['status'])")"
+  if [[ "${video_status}" == "completed" ]]; then
+    printf '%s\n' "${v_status_payload}" | grep '"validation_status":"passed"' >/dev/null
+    break
+  fi
+  if [[ "${video_status}" == "failed" ]]; then
+    echo "Video job ${video_job_id} failed: ${v_status_payload}" >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+if [[ "${video_status}" != "completed" ]]; then
+  echo "Video job ${video_job_id} did not complete in time (status=${video_status})" >&2
+  exit 1
+fi
+
+curl -fsS "${API_URL}/api/v1/videos/${video_job_id}/preview" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"stream_urls":' >/dev/null
+
+export_payload="$(curl -fsS -X POST "${API_URL}/api/v1/videos/${video_job_id}/export" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"aspect_ratio":"16:9"}')"
+printf '%s\n' "${export_payload}" | grep '"content_type":"video/mp4"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/videos" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep "${video_job_id}" >/dev/null
 
 curl -fsS "${API_URL}/api/v1/sources/${src_id}/health" \
   -H "Authorization: Bearer ${owner_jwt}" \

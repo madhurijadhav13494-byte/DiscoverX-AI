@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     log_json: bool = True
     otel_enabled: bool = True
 
+    video_default_render_provider: Literal["template", "generative_ai"] = "template"
+    video_generative_provider_enabled: bool = False
+    video_generative_provider_name: str = Field(default="runway-gen3", min_length=1)
+
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: str) -> str:
