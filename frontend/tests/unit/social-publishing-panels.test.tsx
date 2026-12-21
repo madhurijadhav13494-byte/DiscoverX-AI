@@ -164,4 +164,123 @@ describe("SocialAccountsPanel and PublishingPanel", () => {
       expect(screen.getByTestId("post-status-post-1").textContent).toContain("published");
     });
   });
+
+  it("supports monthly, weekly, list views, status/platform filters, rescheduling, and failed entry modal", async () => {
+    const now = new Date();
+    const y = now.getUTCFullYear();
+    const m = String(now.getUTCMonth() + 1).padStart(2, "0");
+    const d1 = String(Math.min(Math.max(now.getUTCDate(), 1), 20)).padStart(2, "0");
+    const d2 = String(Math.min(Math.max(now.getUTCDate() + 1, 2), 21)).padStart(2, "0");
+
+    const basePost = {
+      workspace_id: "ws-1",
+      video_job_id: "vid-1",
+      social_account_id: "acc-1",
+      account_handle: "@discoverx",
+      account_display_name: "DiscoverX",
+      requires_approval: false,
+      approved_at: `${y}-${m}-${d1}T08:00:00Z`,
+      published_at: null,
+      prepared_hashtags: ["#DiscoverX"],
+      prepared_thumbnail: { title_overlay: "Thumb", width: 1280, height: 720 },
+      compatibility_report: { compatible: true },
+      capabilities_used: ["video_upload"],
+      attempt_count: 1,
+      platform_post_id: null,
+      platform_post_url: null,
+      platform_response: {},
+      error_message: null,
+    };
+
+    const scheduledPost = {
+      ...basePost,
+      id: "post-sched",
+      platform: "youtube",
+      status: "scheduled",
+      approval_status: "approved",
+      retry_available: false,
+      scheduled_for: `${y}-${m}-${d1}T10:00:00Z`,
+      prepared_caption: "Scheduled YouTube Launch",
+    };
+
+    const failedPost = {
+      ...basePost,
+      id: "post-fail",
+      platform: "linkedin",
+      status: "failed",
+      approval_status: "approved",
+      retry_available: true,
+      scheduled_for: `${y}-${m}-${d1}T12:00:00Z`,
+      prepared_caption: "Failed LinkedIn Update",
+      platform_response: { http_status: 503, status: "error" },
+      error_message: "Upstream timeout",
+    };
+
+    const rescheduledPost = {
+      ...scheduledPost,
+      scheduled_for: `${y}-${m}-${d2}T15:30:00Z`,
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce({ ok: true, json: async () => [scheduledPost, failedPost] })
+      .mockResolvedValueOnce({ ok: true, json: async () => rescheduledPost })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce({ ok: true, json: async () => [rescheduledPost, failedPost] });
+
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PublishingPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("post-card-post-sched")).toBeTruthy();
+      expect(screen.getByTestId("post-card-post-fail")).toBeTruthy();
+    });
+
+    // Platform filter
+    fireEvent.change(screen.getByTestId("calendar-platform-filter"), {
+      target: { value: "linkedin" },
+    });
+    expect(screen.queryByTestId("post-card-post-sched")).toBeNull();
+    expect(screen.getByTestId("post-card-post-fail")).toBeTruthy();
+
+    // Reset platform filter, filter by status=scheduled
+    fireEvent.change(screen.getByTestId("calendar-platform-filter"), {
+      target: { value: "all" },
+    });
+    fireEvent.change(screen.getByTestId("calendar-status-filter"), {
+      target: { value: "scheduled" },
+    });
+    expect(screen.getByTestId("post-card-post-sched")).toBeTruthy();
+    expect(screen.queryByTestId("post-card-post-fail")).toBeNull();
+
+    // Switch to Monthly and Weekly views
+    fireEvent.change(screen.getByTestId("calendar-status-filter"), {
+      target: { value: "all" },
+    });
+    fireEvent.click(screen.getByTestId("calendar-view-month"));
+    expect(screen.getByTestId("calendar-month-grid")).toBeTruthy();
+    expect(screen.getByTestId("calendar-entry-post-fail")).toBeTruthy();
+
+    // Open failed entry modal to inspect error details
+    fireEvent.click(screen.getByTestId("calendar-entry-post-fail"));
+    expect(screen.getByTestId("calendar-entry-modal")).toBeTruthy();
+    expect(screen.getByTestId("calendar-entry-error").textContent).toContain("Upstream timeout");
+    expect(screen.getByTestId("calendar-modal-retry-btn")).toBeTruthy();
+
+    // Switch to Weekly view and open scheduled entry to reschedule
+    fireEvent.click(screen.getByTestId("calendar-view-week"));
+    expect(screen.getByTestId("calendar-week-grid")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("calendar-entry-post-sched"));
+    fireEvent.change(screen.getByTestId("calendar-reschedule-input"), {
+      target: { value: `${y}-${m}-${d2}T15:30` },
+    });
+    fireEvent.click(screen.getByTestId("calendar-reschedule-submit"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("publishing-message").textContent).toContain("Post rescheduled");
+    });
+  });
 });

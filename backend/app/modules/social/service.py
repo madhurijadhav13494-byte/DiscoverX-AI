@@ -4,7 +4,7 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
@@ -22,6 +22,7 @@ from app.modules.social.platform_adapters import (
 )
 from app.modules.social.schemas import (
     PostApprovePublishRequest,
+    PostRescheduleRequest,
     PostResponse,
     PostRetryRequest,
     PostScheduleRequest,
@@ -447,14 +448,53 @@ def approve_and_publish_post(
             tag if tag.startswith("#") else f"#{tag}" for tag in payload.hashtags if tag.strip()
         ]
 
+    now = datetime.now(UTC)
     post.approval_status = "approved"
     post.approved_by_user_id = user_id
-    post.approved_at = datetime.now(UTC)
+    post.approved_at = now
+    if not payload.publish_immediately:
+        if post.scheduled_for is None:
+            post.scheduled_for = now + timedelta(hours=1)
+        post.status = "scheduled"
+        db.commit()
+        db.refresh(post)
+        return _to_post_response(post)
+
     post.status = "publishing"
     db.commit()
 
     updated = _run_publish_execution(db, post=post, account=account, settings=settings)
     return _to_post_response(updated)
+
+
+def reschedule_social_post(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    post_id: uuid.UUID,
+    payload: PostRescheduleRequest,
+) -> PostResponse:
+    """Reschedule a draft, scheduled, or failed post to a new target timestamp."""
+    post = db.scalar(
+        select(SocialPost)
+        .options(selectinload(SocialPost.social_account))
+        .where(SocialPost.id == post_id, SocialPost.workspace_id == workspace_id)
+    )
+    if post is None:
+        raise NotFoundError("Post not found")
+    if post.status in ("published", "cancelled"):
+        raise ConflictError(f"Cannot reschedule a {post.status} post")
+
+    scheduled_for = payload.scheduled_for
+    if scheduled_for.tzinfo is None:
+        scheduled_for = scheduled_for.replace(tzinfo=UTC)
+
+    post.scheduled_for = scheduled_for
+    if post.status == "pending_approval" and post.approval_status == "approved":
+        post.status = "scheduled"
+    db.commit()
+    db.refresh(post)
+    return _to_post_response(post)
 
 
 def retry_failed_post(
@@ -505,11 +545,49 @@ def list_posts_history(
         .where(SocialPost.workspace_id == workspace_id)
     )
     if status_filter:
-        query = query.where(SocialPost.status == status_filter)
+        normalized_status = "pending_approval" if status_filter == "draft" else status_filter
+        query = query.where(SocialPost.status == normalized_status)
     if platform_filter:
         query = query.where(SocialPost.platform == platform_filter)
 
     posts = db.scalars(query.order_by(SocialPost.created_at.desc()).limit(limit)).all()
+    return [_to_post_response(post) for post in posts]
+
+
+def list_calendar_posts(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
+    status_filter: str | None = None,
+    platform_filter: str | None = None,
+    limit: int = 100,
+) -> list[PostResponse]:
+    """Return calendar-ordered posts filtered by date range, status, and platform."""
+    effective_time = func.coalesce(
+        SocialPost.scheduled_for, SocialPost.published_at, SocialPost.created_at
+    )
+    query = (
+        select(SocialPost)
+        .options(selectinload(SocialPost.social_account))
+        .where(SocialPost.workspace_id == workspace_id)
+    )
+    if status_filter:
+        normalized_status = "pending_approval" if status_filter == "draft" else status_filter
+        query = query.where(SocialPost.status == normalized_status)
+    if platform_filter:
+        query = query.where(SocialPost.platform == platform_filter)
+    if start_at is not None:
+        normalized_start = start_at if start_at.tzinfo else start_at.replace(tzinfo=UTC)
+        query = query.where(effective_time >= normalized_start)
+    if end_at is not None:
+        normalized_end = end_at if end_at.tzinfo else end_at.replace(tzinfo=UTC)
+        query = query.where(effective_time <= normalized_end)
+
+    posts = db.scalars(
+        query.order_by(effective_time.asc(), SocialPost.created_at.desc()).limit(limit)
+    ).all()
     return [_to_post_response(post) for post in posts]
 
 

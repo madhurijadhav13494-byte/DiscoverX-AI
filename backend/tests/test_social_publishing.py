@@ -357,3 +357,168 @@ async def test_failed_publish_history_status_and_retry_recovery(
     assert retried_data["attempt_count"] == 2
     assert retried_data["retry_available"] is False
     assert retried_data["platform_response"]["http_status"] == 201
+
+
+@pytest.mark.anyio
+async def test_content_calendar_filters_reschedule_and_failure_retry(
+    async_client: httpx.AsyncClient,
+    owner_auth_headers: dict[str, str],
+) -> None:
+    video_job_id = await _seed_completed_video(async_client, owner_auth_headers)
+
+    yt_resp = await async_client.post(
+        "/api/v1/social/accounts/connect",
+        headers=owner_auth_headers,
+        json={
+            "platform": "youtube",
+            "account_handle": "@cal_yt",
+            "display_name": "Calendar YouTube",
+            "access_token": "yt-cal-access-token-123",
+        },
+    )
+    assert yt_resp.status_code == 201
+    yt_id = yt_resp.json()["id"]
+
+    li_resp = await async_client.post(
+        "/api/v1/social/accounts/connect",
+        headers=owner_auth_headers,
+        json={
+            "platform": "linkedin",
+            "account_handle": "cal-linkedin",
+            "display_name": "Calendar LinkedIn",
+            "access_token": "li-cal-access-token-123",
+        },
+    )
+    assert li_resp.status_code == 201
+    li_id = li_resp.json()["id"]
+
+    # 1) Draft post (pending_approval) on YouTube
+    draft_resp = await async_client.post(
+        "/api/v1/posts/schedule",
+        headers=owner_auth_headers,
+        json={
+            "video_job_id": video_job_id,
+            "social_account_id": yt_id,
+            "scheduled_for": "2026-12-22T10:00:00Z",
+            "caption_override": "Draft YouTube post",
+        },
+    )
+    assert draft_resp.status_code == 201
+    draft_id = draft_resp.json()["id"]
+
+    # 2) Scheduled post (approved, publish_immediately=False) on LinkedIn
+    sched_create = await async_client.post(
+        "/api/v1/posts/schedule",
+        headers=owner_auth_headers,
+        json={
+            "video_job_id": video_job_id,
+            "social_account_id": li_id,
+            "scheduled_for": "2026-12-23T14:00:00Z",
+            "caption_override": "Scheduled LinkedIn post",
+        },
+    )
+    assert sched_create.status_code == 201
+    sched_id = sched_create.json()["id"]
+
+    sched_approve = await async_client.post(
+        f"/api/v1/posts/{sched_id}/publish",
+        headers=owner_auth_headers,
+        json={"approved": True, "publish_immediately": False},
+    )
+    assert sched_approve.status_code == 200
+    assert sched_approve.json()["status"] == "scheduled"
+
+    # 3) Published post on YouTube
+    pub_create = await async_client.post(
+        "/api/v1/posts/schedule",
+        headers=owner_auth_headers,
+        json={
+            "video_job_id": video_job_id,
+            "social_account_id": yt_id,
+            "scheduled_for": "2026-12-21T09:00:00Z",
+            "caption_override": "Published YouTube post",
+        },
+    )
+    assert pub_create.status_code == 201
+    pub_id = pub_create.json()["id"]
+    pub_exec = await async_client.post(
+        f"/api/v1/posts/{pub_id}/publish",
+        headers=owner_auth_headers,
+        json={"approved": True},
+    )
+    assert pub_exec.status_code == 200
+    assert pub_exec.json()["status"] == "published"
+
+    # 4) Failed post on LinkedIn
+    fail_create = await async_client.post(
+        "/api/v1/posts/schedule",
+        headers=owner_auth_headers,
+        json={
+            "video_job_id": video_job_id,
+            "social_account_id": li_id,
+            "scheduled_for": "2026-12-24T16:00:00Z",
+            "caption_override": "Failed LinkedIn post",
+            "simulate_publish_failure": True,
+        },
+    )
+    assert fail_create.status_code == 201
+    fail_id = fail_create.json()["id"]
+    fail_exec = await async_client.post(
+        f"/api/v1/posts/{fail_id}/publish",
+        headers=owner_auth_headers,
+        json={"approved": True},
+    )
+    assert fail_exec.status_code == 200
+    assert fail_exec.json()["status"] == "failed"
+
+    # Calendar endpoint returns all 4 and supports status (including draft alias) & platform filters
+    cal_all = await async_client.get("/api/v1/posts/calendar", headers=owner_auth_headers)
+    assert cal_all.status_code == 200
+    assert len(cal_all.json()) == 4
+
+    cal_draft = await async_client.get(
+        "/api/v1/posts/calendar?status=draft", headers=owner_auth_headers
+    )
+    assert cal_draft.status_code == 200
+    assert [item["id"] for item in cal_draft.json()] == [draft_id]
+
+    cal_scheduled_li = await async_client.get(
+        "/api/v1/posts/calendar?status=scheduled&platform=linkedin",
+        headers=owner_auth_headers,
+    )
+    assert cal_scheduled_li.status_code == 200
+    assert [item["id"] for item in cal_scheduled_li.json()] == [sched_id]
+
+    cal_range = await async_client.get(
+        "/api/v1/posts/calendar?start_at=2026-12-22T00:00:00Z&end_at=2026-12-23T23:59:59Z",
+        headers=owner_auth_headers,
+    )
+    assert cal_range.status_code == 200
+    assert {item["id"] for item in cal_range.json()} == {draft_id, sched_id}
+
+    # Reschedule the scheduled post
+    resched_resp = await async_client.patch(
+        f"/api/v1/posts/{sched_id}/reschedule",
+        headers=owner_auth_headers,
+        json={"scheduled_for": "2026-12-26T18:30:00Z"},
+    )
+    assert resched_resp.status_code == 200
+    assert resched_resp.json()["status"] == "scheduled"
+    assert resched_resp.json()["scheduled_for"].startswith("2026-12-26T18:30:00")
+
+    # Rescheduling an already-published post is rejected with 409
+    bad_resched = await async_client.patch(
+        f"/api/v1/posts/{pub_id}/reschedule",
+        headers=owner_auth_headers,
+        json={"scheduled_for": "2026-12-27T12:00:00Z"},
+    )
+    assert bad_resched.status_code == 409
+
+    # Retry failed post from calendar
+    retry_resp = await async_client.post(
+        f"/api/v1/posts/{fail_id}/retry",
+        headers=owner_auth_headers,
+        json={"simulate_publish_failure": False},
+    )
+    assert retry_resp.status_code == 200
+    assert retry_resp.json()["status"] == "published"

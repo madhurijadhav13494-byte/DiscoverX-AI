@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ContentCalendarView } from "@/components/ContentCalendarView";
 import type { SocialAccountItem } from "@/components/SocialAccountsPanel";
 import { theme } from "@/styles/theme";
 
@@ -39,6 +40,7 @@ export interface SocialPostItem {
   platform_post_url: string | null;
   platform_response: Record<string, unknown>;
   error_message: string | null;
+  created_at?: string;
 }
 
 const inputStyle: React.CSSProperties = {
@@ -69,6 +71,7 @@ export function PublishingPanel() {
   const [selectedAccountId, setSelectedAccountId] = useState("");
   const [captionOverride, setCaptionOverride] = useState("");
   const [thumbnailTitle, setThumbnailTitle] = useState("");
+  const [scheduledFor, setScheduledFor] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -151,6 +154,11 @@ export function PublishingPanel() {
       body: JSON.stringify({
         video_job_id: selectedVideoId,
         social_account_id: selectedAccountId,
+        scheduled_for: scheduledFor
+          ? scheduledFor.endsWith("Z")
+            ? scheduledFor
+            : `${scheduledFor}:00Z`
+          : undefined,
         caption_override: captionOverride || undefined,
         thumbnail_title: thumbnailTitle || undefined,
       }),
@@ -162,19 +170,24 @@ export function PublishingPanel() {
     }
     setCaptionOverride("");
     setThumbnailTitle("");
+    setScheduledFor("");
     setMessage(
       `Publishing Agent prepared ${body.platform} post. Explicit approval required before publishing.`
     );
     await loadAll();
   }
 
-  async function handleApproveAndPublish(postId: string, approved: boolean) {
+  async function handleApproveAndPublish(
+    postId: string,
+    approved: boolean,
+    publishImmediately = true
+  ) {
     setError(null);
     setMessage(null);
     const res = await fetch(`/api/v1/posts/${postId}/publish`, {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ approved }),
+      body: JSON.stringify({ approved, publish_immediately: publishImmediately }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -186,6 +199,23 @@ export function PublishingPanel() {
         ? `Post status: ${body.status}.`
         : "Post rejected during human review and cancelled."
     );
+    await loadAll();
+  }
+
+  async function handleReschedule(postId: string, scheduledForIso: string) {
+    setError(null);
+    setMessage(null);
+    const res = await fetch(`/api/v1/posts/${postId}/reschedule`, {
+      method: "PATCH",
+      headers: authHeaders(),
+      body: JSON.stringify({ scheduled_for: scheduledForIso }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(body?.error?.message || "Failed to reschedule post.");
+      return;
+    }
+    setMessage(`Post rescheduled to ${body.scheduled_for}.`);
     await loadAll();
   }
 
@@ -334,6 +364,17 @@ export function PublishingPanel() {
           />
         </label>
 
+        <label style={labelStyle}>
+          Schedule Time (Optional, UTC)
+          <input
+            data-testid="publish-scheduled-for-input"
+            type="datetime-local"
+            value={scheduledFor}
+            onChange={(e) => setScheduledFor(e.target.value)}
+            style={inputStyle}
+          />
+        </label>
+
         <div style={{ display: "flex", alignItems: "flex-end" }}>
           <button
             type="submit"
@@ -354,159 +395,13 @@ export function PublishingPanel() {
         </div>
       </form>
 
-      <div data-testid="publishing-history-list" style={{ display: "grid", gap: "12px" }}>
-        <h3 style={{ margin: 0, fontSize: "1.05rem", color: theme.colors.primary }}>
-          Publishing History &amp; Approval Queue
-        </h3>
-        {loading && (
-          <p style={{ margin: 0, color: theme.colors.textMuted, fontSize: "0.88rem" }}>
-            Loading publishing history...
-          </p>
-        )}
-        {!loading && posts.length === 0 && (
-          <p style={{ margin: 0, color: theme.colors.textMuted, fontSize: "0.88rem" }}>
-            No posts prepared or published yet.
-          </p>
-        )}
-        {posts.map((post) => (
-          <article
-            key={post.id}
-            data-testid={`post-card-${post.id}`}
-            style={{
-              padding: "16px",
-              borderRadius: theme.radii.md,
-              border: `1px solid ${theme.colors.border}`,
-              backgroundColor: theme.colors.surface,
-              display: "flex",
-              flexDirection: "column",
-              gap: "8px",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: "8px",
-              }}
-            >
-              <div>
-                <strong style={{ color: theme.colors.primary }}>
-                  {post.platform.toUpperCase()} &middot; {post.account_display_name || post.account_handle}
-                </strong>
-                <span
-                  data-testid={`post-status-${post.id}`}
-                  style={{
-                    marginLeft: "10px",
-                    fontSize: "0.78rem",
-                    padding: "2px 8px",
-                    borderRadius: "999px",
-                    backgroundColor: theme.colors.background,
-                    border: `1px solid ${theme.colors.border}`,
-                  }}
-                >
-                  {post.status}
-                </span>
-              </div>
-              <div style={{ fontSize: "0.8rem", color: theme.colors.textMuted }}>
-                Approval: {post.approval_status} &middot; Attempts: {post.attempt_count}
-              </div>
-            </div>
-
-            <p style={{ margin: 0, fontSize: "0.88rem", color: theme.colors.text }}>
-              {post.prepared_caption}
-            </p>
-            <div style={{ fontSize: "0.8rem", color: theme.colors.accent }}>
-              {post.prepared_hashtags.join(" ")}
-            </div>
-            <div style={{ fontSize: "0.78rem", color: theme.colors.textMuted }}>
-              Thumbnail: {String(post.prepared_thumbnail?.title_overlay || "")} (
-              {String(post.prepared_thumbnail?.width || 0)}x
-              {String(post.prepared_thumbnail?.height || 0)}) &middot; Capabilities:{" "}
-              {post.capabilities_used.join(", ")}
-            </div>
-
-            {post.platform_response && Object.keys(post.platform_response).length > 0 && (
-              <div
-                data-testid={`post-platform-response-${post.id}`}
-                style={{
-                  fontSize: "0.78rem",
-                  padding: "8px 10px",
-                  borderRadius: theme.radii.sm,
-                  backgroundColor: theme.colors.background,
-                  border: `1px solid ${theme.colors.border}`,
-                  color: theme.colors.textMuted,
-                }}
-              >
-                Platform Response: HTTP {String(post.platform_response.http_status || "")} &middot;{" "}
-                {String(post.platform_response.status || "")}{" "}
-                {post.platform_post_url ? `(${post.platform_post_url})` : ""}
-                {post.error_message ? ` — ${post.error_message}` : ""}
-              </div>
-            )}
-
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "4px" }}>
-              {post.requires_approval && post.status === "pending_approval" && (
-                <>
-                  <button
-                    type="button"
-                    data-testid={`approve-publish-${post.id}`}
-                    onClick={() => void handleApproveAndPublish(post.id, true)}
-                    style={{
-                      padding: "7px 14px",
-                      borderRadius: theme.radii.sm,
-                      border: "none",
-                      backgroundColor: theme.colors.primary,
-                      color: "#FFFFFF",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      fontSize: "0.82rem",
-                    }}
-                  >
-                    Approve &amp; Publish
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={`reject-publish-${post.id}`}
-                    onClick={() => void handleApproveAndPublish(post.id, false)}
-                    style={{
-                      padding: "7px 14px",
-                      borderRadius: theme.radii.sm,
-                      border: `1px solid ${theme.colors.border}`,
-                      backgroundColor: theme.colors.surface,
-                      color: theme.colors.text,
-                      cursor: "pointer",
-                      fontSize: "0.82rem",
-                    }}
-                  >
-                    Reject
-                  </button>
-                </>
-              )}
-              {post.retry_available && (
-                <button
-                  type="button"
-                  data-testid={`retry-publish-${post.id}`}
-                  onClick={() => void handleRetry(post.id)}
-                  style={{
-                    padding: "7px 14px",
-                    borderRadius: theme.radii.sm,
-                    border: "1px solid #F59E0B",
-                    backgroundColor: "#FFFBEB",
-                    color: "#92400E",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    fontSize: "0.82rem",
-                  }}
-                >
-                  Retry Publish
-                </button>
-              )}
-            </div>
-          </article>
-        ))}
-      </div>
+      <ContentCalendarView
+        posts={posts}
+        loading={loading}
+        onApproveAndPublish={handleApproveAndPublish}
+        onRetry={handleRetry}
+        onReschedule={handleReschedule}
+      />
     </section>
   );
 }

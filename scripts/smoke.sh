@@ -84,7 +84,9 @@ echo "Checking Integrations Social Accounts UI at ${FRONTEND_URL}/integrations"
 curl -fsS "${FRONTEND_URL}/integrations" | grep "social-accounts-panel" >/dev/null
 
 echo "Checking Calendar Publishing UI at ${FRONTEND_URL}/calendar"
-curl -fsS "${FRONTEND_URL}/calendar" | grep "publishing-panel" >/dev/null
+calendar_html="$(curl -fsS "${FRONTEND_URL}/calendar")"
+printf '%s\n' "${calendar_html}" | grep "publishing-panel" >/dev/null
+printf '%s\n' "${calendar_html}" | grep "content-calendar-section" >/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -463,6 +465,34 @@ curl -fsS -X POST "${API_URL}/api/v1/posts/${post_id}/retry" \
   -H "X-Workspace-ID: ${team_ws_id}" \
   -H "Content-Type: application/json" \
   -d '{"simulate_publish_failure":false}' | grep '"status":"published"' >/dev/null
+
+echo "Checking Content Calendar filters and rescheduling at ${API_URL}"
+cal_sched="$(curl -fsS -X POST "${API_URL}/api/v1/posts/schedule" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d "{\"video_job_id\":\"${video_job_id}\",\"social_account_id\":\"${social_account_id}\",\"scheduled_for\":\"2026-12-25T10:00:00Z\"}")"
+cal_post_id="$(printf '%s' "${cal_sched}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+
+curl -fsS "${API_URL}/api/v1/posts/calendar?status=draft&platform=youtube" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep "${cal_post_id}" >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/posts/${cal_post_id}/publish" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"approved":true,"publish_immediately":false}' | grep '"status":"scheduled"' >/dev/null
+
+curl -fsS -X PATCH "${API_URL}/api/v1/posts/${cal_post_id}/reschedule" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"scheduled_for":"2026-12-28T15:00:00Z"}' | grep '2026-12-28T15:00:00' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/posts/calendar?status=scheduled&platform=youtube" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep "${cal_post_id}" >/dev/null
 
 curl -fsS -X DELETE "${API_URL}/api/v1/social/accounts/${social_account_id}" \
   -H "Authorization: Bearer ${owner_jwt}" \

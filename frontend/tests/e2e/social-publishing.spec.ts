@@ -48,13 +48,42 @@ test("connects social account, schedules video with approval gate, publishes, an
   // Schedule and approve publish on /calendar
   await page.getByTestId("nav-link-calendar").click();
   await expect(page.getByTestId("publishing-panel")).toBeVisible();
+  await expect(page.getByTestId("content-calendar-section")).toBeVisible();
   await page.getByTestId("publish-thumbnail-title-input").fill("E2E Launch Thumbnail");
   await page.getByTestId("schedule-post-button").click();
 
   await expect(page.getByTestId("publishing-message")).toContainText("Explicit approval required");
-  const approveButton = page.locator('[data-testid^="approve-publish-"]').first();
-  await expect(approveButton).toBeVisible();
-  await approveButton.click();
+
+  // Verify calendar view tabs (Monthly, Weekly, List) and filters
+  await page.getByTestId("calendar-view-month").click();
+  await expect(page.getByTestId("calendar-month-grid")).toBeVisible();
+  await page.getByTestId("calendar-view-week").click();
+  await expect(page.getByTestId("calendar-week-grid")).toBeVisible();
+  await page.getByTestId("calendar-view-list").click();
+  await expect(page.getByTestId("publishing-history-list")).toBeVisible();
+
+  await page.getByTestId("calendar-platform-filter").selectOption("youtube");
+  await page.getByTestId("calendar-status-filter").selectOption("draft");
+
+  // Approve & Schedule, then reschedule via calendar modal, then Publish Now
+  const approveScheduleButton = page.locator('[data-testid^="approve-schedule-"]').first();
+  await expect(approveScheduleButton).toBeVisible();
+  await approveScheduleButton.click();
+  await expect(page.getByTestId("publishing-message")).toContainText("Post status: scheduled");
+
+  await page.getByTestId("calendar-status-filter").selectOption("scheduled");
+  const detailsButton = page.locator('[data-testid^="open-calendar-entry-"]').first();
+  await expect(detailsButton).toBeVisible();
+  await detailsButton.click();
+  await expect(page.getByTestId("calendar-entry-modal")).toBeVisible();
+  await page.getByTestId("calendar-reschedule-input").fill("2026-12-28T14:00");
+  await page.getByTestId("calendar-reschedule-submit").click();
+  await expect(page.getByTestId("publishing-message")).toContainText("Post rescheduled");
+  await page.getByTestId("calendar-modal-close").click();
+
+  const publishNowButton = page.locator('[data-testid^="publish-now-"]').first();
+  await expect(publishNowButton).toBeVisible();
+  await publishNowButton.click();
 
   await expect(page.getByTestId("publishing-message")).toContainText("Post status: published");
 

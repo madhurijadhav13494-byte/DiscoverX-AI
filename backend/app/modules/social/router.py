@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
@@ -12,6 +13,7 @@ from app.modules.identity.dependencies import get_workspace_context
 from app.modules.identity.schemas import AuthContext
 from app.modules.social.schemas import (
     PostApprovePublishRequest,
+    PostRescheduleRequest,
     PostResponse,
     PostRetryRequest,
     PostScheduleRequest,
@@ -24,9 +26,11 @@ from app.modules.social.service import (
     connect_social_account,
     disconnect_social_account,
     get_post_status,
+    list_calendar_posts,
     list_posts_history,
     list_social_accounts,
     refresh_social_account_token,
+    reschedule_social_post,
     retry_failed_post,
     schedule_social_post,
 )
@@ -159,6 +163,44 @@ def retry_post_endpoint(
         post_id=post_id,
         payload=payload or PostRetryRequest(),
         settings=settings,
+    )
+
+
+@posts_router.patch("/{post_id}/reschedule", response_model=PostResponse)
+def reschedule_post_endpoint(
+    post_id: uuid.UUID,
+    payload: PostRescheduleRequest,
+    context: Annotated[AuthContext, Depends(get_workspace_context)],
+    db: Annotated[Session, Depends(get_db)],
+) -> PostResponse:
+    """Reschedule a draft, scheduled, or failed post to a new date/time."""
+    return reschedule_social_post(
+        db,
+        workspace_id=context.workspace_id,
+        post_id=post_id,
+        payload=payload,
+    )
+
+
+@posts_router.get("/calendar", response_model=list[PostResponse])
+def list_calendar_posts_endpoint(
+    context: Annotated[AuthContext, Depends(get_workspace_context)],
+    db: Annotated[Session, Depends(get_db)],
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
+    status_filter: Annotated[str | None, Query(alias="status")] = None,
+    platform: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[PostResponse]:
+    """Return content calendar posts filtered by date range, status, and platform."""
+    return list_calendar_posts(
+        db,
+        workspace_id=context.workspace_id,
+        start_at=start_at,
+        end_at=end_at,
+        status_filter=status_filter,
+        platform_filter=platform,
+        limit=limit,
     )
 
 

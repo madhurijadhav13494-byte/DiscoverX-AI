@@ -72,8 +72,13 @@ class PostScheduleRequest(BaseModel):
 
 class PostApprovePublishRequest(BaseModel):
     approved: bool = True
+    publish_immediately: bool = True
     caption: str | None = Field(default=None, max_length=5000)
     hashtags: list[str] | None = None
+
+
+class PostRescheduleRequest(BaseModel):
+    scheduled_for: datetime
 
 
 class PostRetryRequest(BaseModel):
