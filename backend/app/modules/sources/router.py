@@ -17,21 +17,29 @@ from app.modules.identity.schemas import AuthContext
 from app.modules.sources.models import IngestionRun, NormalizedArticle, RawPayload
 from app.modules.sources.schemas import (
     CreateSourceRequest,
+    DiscoveryEventSummary,
     IngestionRunSummary,
     IngestSourceRequest,
     NormalizedArticleSummary,
     RawPayloadSummary,
+    RetryIngestionRequest,
+    SourceHealthResponse,
     SourceSummary,
     SourceTestResponse,
     UpdateSourceRequest,
 )
 from app.modules.sources.service import (
+    cluster_workspace_articles,
     create_source,
     delete_source,
+    get_source_health,
     get_workspace_source_or_404,
     ingest_source,
+    list_discovery_events,
     list_sources,
+    retry_source_ingestion,
     serialize_article,
+    serialize_discovery_event,
     serialize_run,
     serialize_source,
     test_source_connection,
@@ -82,6 +90,29 @@ def list_normalized_articles_endpoint(
         stmt = stmt.where(NormalizedArticle.is_duplicate.is_(False))
     articles = db.scalars(stmt.order_by(NormalizedArticle.created_at.desc()).limit(200)).all()
     return [serialize_article(a) for a in articles]
+
+
+@router.get("/events", response_model=list[DiscoveryEventSummary])
+def list_discovery_events_endpoint(
+    context: Annotated[AuthContext, Depends(get_workspace_context)],
+    db: Annotated[Session, Depends(get_db)],
+    category: Annotated[str | None, Query()] = None,
+) -> list[DiscoveryEventSummary]:
+    """List clustered discovery events with per-source attributions."""
+    events = list_discovery_events(db, workspace_id=context.workspace_id)
+    if category:
+        events = [e for e in events if category in (e.categories or [])]
+    return [serialize_discovery_event(e) for e in events]
+
+
+@router.post("/events/cluster", response_model=list[DiscoveryEventSummary])
+def cluster_discovery_events_endpoint(
+    context: Annotated[AuthContext, Depends(require_roles("owner", "admin"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[DiscoveryEventSummary]:
+    """Cluster normalized articles in the active workspace into discovery events."""
+    events = cluster_workspace_articles(db, workspace_id=context.workspace_id)
+    return [serialize_discovery_event(e) for e in events]
 
 
 @router.get("/{source_id}", response_model=SourceSummary)
@@ -198,6 +229,71 @@ def list_source_runs_endpoint(
         .limit(50)
     ).all()
     return [serialize_run(r) for r in runs]
+
+
+@router.get("/{source_id}/history", response_model=list[IngestionRunSummary])
+def list_source_history_endpoint(
+    source_id: uuid.UUID,
+    context: Annotated[AuthContext, Depends(get_workspace_context)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[IngestionRunSummary]:
+    """List ingestion history (including retry counts and outcomes) for a source."""
+    source = get_workspace_source_or_404(
+        db,
+        workspace_id=context.workspace_id,
+        source_id=source_id,
+    )
+    runs = db.scalars(
+        select(IngestionRun)
+        .where(IngestionRun.source_id == source.id)
+        .order_by(IngestionRun.started_at.desc())
+        .limit(50)
+    ).all()
+    return [serialize_run(r) for r in runs]
+
+
+@router.get("/{source_id}/health", response_model=SourceHealthResponse)
+def get_source_health_endpoint(
+    source_id: uuid.UUID,
+    context: Annotated[AuthContext, Depends(require_roles("owner", "admin"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> SourceHealthResponse:
+    """View source health, failure counters, retry status, last error, and recent history."""
+    source = get_workspace_source_or_404(
+        db,
+        workspace_id=context.workspace_id,
+        source_id=source_id,
+    )
+    return get_source_health(db, source=source)
+
+
+@router.post(
+    "/{source_id}/retry",
+    response_model=IngestionRunSummary,
+    status_code=status.HTTP_201_CREATED,
+)
+def retry_source_ingestion_endpoint(
+    source_id: uuid.UUID,
+    context: Annotated[AuthContext, Depends(require_roles("owner", "admin"))],
+    _entitled: Annotated[AuthContext, Depends(require_subscription_feature("discovery_basic"))],
+    db: Annotated[Session, Depends(get_db)],
+    payload: RetryIngestionRequest | None = None,
+) -> IngestionRunSummary:
+    """Retry a failed ingestion run and record retry count and outcome."""
+    source = get_workspace_source_or_404(
+        db,
+        workspace_id=context.workspace_id,
+        source_id=source_id,
+    )
+    req = payload or RetryIngestionRequest()
+    run = retry_source_ingestion(
+        db,
+        source=source,
+        run_id=req.run_id,
+        raw_content=req.raw_content,
+        content_type=req.content_type,
+    )
+    return serialize_run(run)
 
 
 @router.get("/{source_id}/raw-payloads", response_model=list[RawPayloadSummary])

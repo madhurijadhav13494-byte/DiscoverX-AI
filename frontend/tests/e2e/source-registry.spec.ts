@@ -33,4 +33,12 @@ test("integrations page renders source registry panel and supports creating a so
   await createForm.getByRole("button", { name: "Add Source" }).click();
 
   await expect(page.getByTestId("sources-list")).toContainText("E2E RSS Source");
+
+  // View Health & History for the created source
+  await page.getByRole("button", { name: "Health & History" }).first().click();
+  await expect(page.getByTestId("source-health-panel")).toBeVisible();
+
+  // Navigate to /discover and verify Discovery Events panel renders
+  await page.goto("/discover");
+  await expect(page.getByTestId("discovery-events-panel")).toBeVisible();
 });

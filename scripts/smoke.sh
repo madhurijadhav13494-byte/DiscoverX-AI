@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0005_source_registry_ingestion"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0006_event_clustering_health"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -70,6 +70,9 @@ curl -fsS "${FRONTEND_URL}/admin" | grep "operations-readiness-panel" >/dev/null
 
 echo "Checking Integrations source registry UI at ${FRONTEND_URL}/integrations"
 curl -fsS "${FRONTEND_URL}/integrations" | grep "source-registry-panel" >/dev/null
+
+echo "Checking Discover events UI at ${FRONTEND_URL}/discover"
+curl -fsS "${FRONTEND_URL}/discover" | grep "discovery-events-panel" >/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -216,6 +219,18 @@ fi
 curl -fsS "${API_URL}/api/v1/sources/articles?source_id=${src_id}" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" | grep 'https://example.com/articles/ai-agents' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/sources/events" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep 'AI Agents in 2026' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/sources/${src_id}/health" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"health_status":"healthy"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/sources/${src_id}/history" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"outcome":"success"' >/dev/null
 
 curl -fsS -X DELETE "${API_URL}/api/v1/sources/${src_id}" \
   -H "Authorization: Bearer ${owner_jwt}" \

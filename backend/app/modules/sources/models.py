@@ -104,6 +104,20 @@ class Source(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
     last_test_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_test_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_identity: Mapped[str] = mapped_column(String(100), nullable=False, default="custom_rss")
+    verification_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="unverified"
+    )
+    health_status: Mapped[str] = mapped_column(String(32), nullable=False, default="healthy")
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_retries: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    next_retry_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
     runs: Mapped[list[IngestionRun]] = relationship(back_populates="source")
 
@@ -139,6 +153,13 @@ class IngestionRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     fetched_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     new_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     duplicate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    retry_of_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("ingestion_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -230,3 +251,93 @@ class NormalizedArticle(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     duplicate_match_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     duplicate_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class DiscoveryEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Clustered discovery event grouping duplicate articles with per-source attribution."""
+
+    __tablename__ = "discovery_events"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    primary_article_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("normalized_articles.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    categories: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    entities: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    earliest_published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    latest_published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    source_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    article_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        EmbeddingVector(EMBEDDING_DIMENSIONS),
+        nullable=True,
+    )
+
+    attributions: Mapped[list[EventAttribution]] = relationship(
+        back_populates="discovery_event",
+        cascade="all, delete-orphan",
+        order_by="EventAttribution.created_at.asc()",
+    )
+
+
+class EventAttribution(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Preserved per-source attribution for an article clustered into a discovery event."""
+
+    __tablename__ = "event_attributions"
+    __table_args__ = (
+        UniqueConstraint(
+            "discovery_event_id",
+            "article_id",
+            name="uq_event_attributions_event_article",
+        ),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    discovery_event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("discovery_events.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    article_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("normalized_articles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sources.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    source_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    publisher: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    source_identity: Mapped[str] = mapped_column(String(100), nullable=False, default="custom_rss")
+    verification_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="unverified"
+    )
+    match_type: Mapped[str] = mapped_column(String(32), nullable=False, default="primary")
+    match_score: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+
+    discovery_event: Mapped[DiscoveryEvent] = relationship(back_populates="attributions")

@@ -133,3 +133,34 @@ def poll_due_sources(self: BaseJobTask) -> dict[str, int]:
             else:
                 dispatched += 1
     return {"polled": dispatched, "skipped": skipped}
+
+
+@celery_app.task(name="app.worker.retry_due_sources", base=BaseJobTask, bind=True)
+def retry_due_sources(self: BaseJobTask) -> dict[str, int]:
+    """Retry failed sources whose exponential-backoff next_retry_at has arrived."""
+    from app.modules.sources.service import retry_source_ingestion
+
+    now = datetime.now(UTC)
+    session_factory = get_session_factory()
+    retried = 0
+    succeeded = 0
+    failed = 0
+    with session_factory() as db:
+        due_retries = db.scalars(
+            select(Source).where(
+                Source.deleted_at.is_(None),
+                Source.is_active.is_(True),
+                Source.next_retry_at.is_not(None),
+                Source.next_retry_at <= now,
+                Source.consecutive_failures > 0,
+                Source.consecutive_failures <= Source.max_retries,
+            )
+        ).all()
+        for source in due_retries:
+            run = retry_source_ingestion(db, source=source)
+            retried += 1
+            if run.status == "completed":
+                succeeded += 1
+            else:
+                failed += 1
+    return {"retried": retried, "succeeded": succeeded, "failed": failed}

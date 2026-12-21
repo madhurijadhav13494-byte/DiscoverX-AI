@@ -9,6 +9,9 @@ from pydantic import BaseModel, Field, field_validator
 ConnectorType = Literal["rss", "atom", "api"]
 
 
+VerificationStatus = Literal["official", "verified", "unverified"]
+
+
 def _validate_http_url(value: str) -> str:
     trimmed = value.strip()
     if not trimmed.startswith(("https://", "http://")):
@@ -23,6 +26,9 @@ class CreateSourceRequest(BaseModel):
     poll_interval_seconds: int = Field(default=900, ge=60, le=86400)
     poll_schedule: str = Field(default="*/15 * * * *", min_length=1, max_length=100)
     is_active: bool = True
+    source_identity: str | None = Field(default=None, min_length=1, max_length=100)
+    verification_status: VerificationStatus | None = None
+    max_retries: int = Field(default=3, ge=0, le=10)
     config_json: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("endpoint_url")
@@ -38,6 +44,9 @@ class UpdateSourceRequest(BaseModel):
     poll_interval_seconds: int | None = Field(default=None, ge=60, le=86400)
     poll_schedule: str | None = Field(default=None, min_length=1, max_length=100)
     is_active: bool | None = None
+    source_identity: str | None = Field(default=None, min_length=1, max_length=100)
+    verification_status: VerificationStatus | None = None
+    max_retries: int | None = Field(default=None, ge=0, le=10)
     config_json: dict[str, Any] | None = None
 
     @field_validator("endpoint_url")
@@ -63,6 +72,16 @@ class SourceSummary(BaseModel):
     last_test_status: str | None
     last_test_at: datetime | None
     last_error: str | None
+    source_identity: str
+    verification_status: str
+    health_status: str
+    consecutive_failures: int
+    total_failures: int
+    last_success_at: datetime | None
+    last_failure_at: datetime | None
+    retry_count: int
+    max_retries: int
+    next_retry_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
@@ -92,6 +111,9 @@ class IngestionRunSummary(BaseModel):
     fetched_count: int
     new_count: int
     duplicate_count: int
+    retry_count: int
+    retry_of_run_id: uuid.UUID | None
+    outcome: str
     error_message: str | None
     started_at: datetime
     completed_at: datetime | None
@@ -124,3 +146,59 @@ class NormalizedArticleSummary(BaseModel):
     duplicate_match_type: str | None
     duplicate_score: float | None
     created_at: datetime
+
+
+class RetryIngestionRequest(BaseModel):
+    run_id: uuid.UUID | None = None
+    raw_content: str | None = None
+    content_type: str | None = Field(default=None, max_length=100)
+
+
+class SourceHealthResponse(BaseModel):
+    source_id: uuid.UUID
+    workspace_id: uuid.UUID
+    name: str
+    is_active: bool
+    source_identity: str
+    verification_status: str
+    health_status: str
+    retry_status: str
+    consecutive_failures: int
+    total_failures: int
+    retry_count: int
+    max_retries: int
+    next_retry_at: datetime | None
+    last_error: str | None
+    last_success_at: datetime | None
+    last_failure_at: datetime | None
+    recent_runs: list[IngestionRunSummary]
+
+
+class EventAttributionSummary(BaseModel):
+    id: uuid.UUID
+    article_id: uuid.UUID
+    source_id: uuid.UUID
+    source_url: str
+    publisher: str
+    published_at: datetime | None
+    source_identity: str
+    verification_status: str
+    match_type: str
+    match_score: float
+
+
+class DiscoveryEventSummary(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    primary_article_id: uuid.UUID | None
+    title: str
+    summary: str
+    categories: list[str]
+    entities: list[str]
+    earliest_published_at: datetime | None
+    latest_published_at: datetime | None
+    source_count: int
+    article_count: int
+    attributions: list[EventAttributionSummary]
+    created_at: datetime
+    updated_at: datetime

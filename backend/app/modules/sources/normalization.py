@@ -318,3 +318,181 @@ def parse_source_payload(
     if connector_type == "api":
         return _parse_json_api(raw_body, default_publisher=default_publisher, base_url=base_url)
     raise ValueError(f"Unsupported connector_type: {connector_type}")
+
+
+INITIAL_CATEGORIES: tuple[str, ...] = (
+    "AI",
+    "Machine Learning",
+    "Generative AI",
+    "Agentic AI",
+    "LLMs",
+    "Developer Tools",
+    "Open Source",
+    "Data Engineering",
+    "Cloud",
+    "Cybersecurity",
+    "Research",
+    "Technology Startups",
+)
+
+_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "Agentic AI": ("agentic", "autonomous agent", "ai agent", "agents", "multi-agent", "tool use"),
+    "LLMs": ("llm", "large language model", "gpt", "claude", "gemini", "llama", "mistral"),
+    "Generative AI": ("generative ai", "diffusion", "text-to-image", "text-to-video", "multimodal"),
+    "Machine Learning": (
+        "machine learning",
+        "neural network",
+        "training",
+        "fine-tuning",
+        "embedding",
+        "vector",
+        "inference",
+        "pytorch",
+        "tensorflow",
+    ),
+    "Developer Tools": (
+        "sdk",
+        "cli",
+        "ide",
+        "developer tool",
+        "api",
+        "debugger",
+        "copilot",
+        "compiler",
+        "framework",
+    ),
+    "Open Source": (
+        "open source",
+        "open-source",
+        "apache 2.0",
+        "mit license",
+        "github",
+        "hugging face",
+    ),
+    "Data Engineering": (
+        "postgresql",
+        "pgvector",
+        "data pipeline",
+        "warehouse",
+        "lakehouse",
+        "etl",
+        "sql",
+        "kafka",
+        "spark",
+        "database",
+    ),
+    "Cloud": ("cloud", "kubernetes", "docker", "aws", "gcp", "azure", "serverless"),
+    "Cybersecurity": (
+        "security",
+        "vulnerability",
+        "cve",
+        "zero-day",
+        "encryption",
+        "auth",
+        "cybersecurity",
+    ),
+    "Research": (
+        "arxiv",
+        "paper",
+        "benchmark",
+        "research",
+        "study",
+        "crossref",
+        "semantic scholar",
+    ),
+    "Technology Startups": (
+        "startup",
+        "seed round",
+        "series a",
+        "series b",
+        "funding",
+        "yc",
+        "founder",
+    ),
+    "AI": ("ai", "artificial intelligence", "model", "reasoning"),
+}
+
+_KNOWN_ENTITIES: tuple[str, ...] = (
+    "OpenAI",
+    "Anthropic",
+    "Google DeepMind",
+    "Google Research",
+    "Microsoft AI",
+    "Meta AI",
+    "NVIDIA",
+    "GitHub",
+    "Hugging Face",
+    "arXiv",
+    "Crossref",
+    "Semantic Scholar",
+    "Product Hunt",
+    "Hacker News",
+    "PostgreSQL",
+    "Pgvector",
+    "PyTorch",
+    "TensorFlow",
+    "Kubernetes",
+    "Docker",
+    "FastAPI",
+    "Next.js",
+    "React",
+    "Python",
+    "TypeScript",
+    "LangChain",
+    "Claude",
+    "Gemini",
+    "GPT",
+    "Llama",
+    "CUDA",
+)
+
+_SOURCE_IDENTITY_HOSTS: tuple[tuple[str, str, str], ...] = (
+    ("openai.com", "openai", "official"),
+    ("anthropic.com", "anthropic", "official"),
+    ("deepmind.google", "google_deepmind", "official"),
+    ("research.google", "google_research", "official"),
+    ("microsoft.com", "microsoft_ai", "official"),
+    ("ai.meta.com", "meta_ai", "official"),
+    ("nvidia.com", "nvidia", "official"),
+    ("github.com", "github", "verified"),
+    ("huggingface.co", "huggingface", "verified"),
+    ("arxiv.org", "arxiv", "verified"),
+    ("crossref.org", "crossref", "verified"),
+    ("semanticscholar.org", "semantic_scholar", "verified"),
+    ("producthunt.com", "product_hunt", "verified"),
+    ("ycombinator.com", "hacker_news", "verified"),
+)
+
+
+def infer_source_identity(endpoint_url: str, name: str = "") -> tuple[str, str]:
+    """Infer a canonical source_identity and default verification_status from URL or name."""
+    host = urllib.parse.urlsplit(endpoint_url.strip()).netloc.lower()
+    lowered_name = name.lower()
+    for domain, identity, verification in _SOURCE_IDENTITY_HOSTS:
+        if domain in host or identity.replace("_", " ") in lowered_name:
+            return identity, verification
+    return "tech_news_rss", "unverified"
+
+
+def classify_discovery(title: str, content_text: str) -> list[str]:
+    """Classify a discovery into the FR-012 initial categories."""
+    haystack = f"{clean_text(title)} {clean_text(content_text)}".lower()
+    matched: list[str] = []
+    for category in INITIAL_CATEGORIES:
+        keywords = _CATEGORY_KEYWORDS.get(category, ())
+        if any(kw in haystack for kw in keywords):
+            matched.append(category)
+    if not matched:
+        matched.append("AI")
+    return matched
+
+
+def extract_entities(title: str, content_text: str) -> list[str]:
+    """Extract known technology entities from title and content text."""
+    haystack = f"{clean_text(title)} {clean_text(content_text)}"
+    lowered = haystack.lower()
+    found: list[str] = []
+    for entity in _KNOWN_ENTITIES:
+        if entity.lower() in lowered:
+            found.append(entity)
+    return found

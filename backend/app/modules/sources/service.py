@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError, BadRequestError, ConflictError, NotFoundError
 from app.modules.identity.models import Workspace
 from app.modules.sources.models import (
+    DiscoveryEvent,
+    EventAttribution,
     IngestionRun,
     NormalizedArticle,
     RawPayload,
@@ -22,16 +24,22 @@ from app.modules.sources.models import (
 )
 from app.modules.sources.normalization import (
     canonicalize_url,
+    classify_discovery,
     compute_content_hash,
     compute_text_embedding,
     cosine_similarity,
+    extract_entities,
+    infer_source_identity,
     parse_source_payload,
     sha256_hex,
 )
 from app.modules.sources.schemas import (
     CreateSourceRequest,
+    DiscoveryEventSummary,
+    EventAttributionSummary,
     IngestionRunSummary,
     NormalizedArticleSummary,
+    SourceHealthResponse,
     SourceSummary,
     SourceTestResponse,
     UpdateSourceRequest,
@@ -48,6 +56,10 @@ SEMANTIC_SIMILARITY_THRESHOLD = 0.75
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 def compute_window_idempotency_key(
@@ -79,6 +91,16 @@ def serialize_source(source: Source) -> SourceSummary:
         last_test_status=source.last_test_status,
         last_test_at=source.last_test_at,
         last_error=source.last_error,
+        source_identity=source.source_identity,
+        verification_status=source.verification_status,
+        health_status=source.health_status if source.is_active else "paused",
+        consecutive_failures=source.consecutive_failures,
+        total_failures=source.total_failures,
+        last_success_at=source.last_success_at,
+        last_failure_at=source.last_failure_at,
+        retry_count=source.retry_count,
+        max_retries=source.max_retries,
+        next_retry_at=source.next_retry_at,
         created_at=source.created_at,
         updated_at=source.updated_at,
     )
@@ -95,9 +117,47 @@ def serialize_run(run: IngestionRun) -> IngestionRunSummary:
         fetched_count=run.fetched_count,
         new_count=run.new_count,
         duplicate_count=run.duplicate_count,
+        retry_count=run.retry_count,
+        retry_of_run_id=run.retry_of_run_id,
+        outcome=run.outcome,
         error_message=run.error_message,
         started_at=run.started_at,
         completed_at=run.completed_at,
+    )
+
+
+def serialize_discovery_event(event: DiscoveryEvent) -> DiscoveryEventSummary:
+    """Convert a DiscoveryEvent ORM model into a DiscoveryEventSummary schema."""
+    attributions = [
+        EventAttributionSummary(
+            id=attr.id,
+            article_id=attr.article_id,
+            source_id=attr.source_id,
+            source_url=attr.source_url,
+            publisher=attr.publisher,
+            published_at=attr.published_at,
+            source_identity=attr.source_identity,
+            verification_status=attr.verification_status,
+            match_type=attr.match_type,
+            match_score=attr.match_score,
+        )
+        for attr in event.attributions
+    ]
+    return DiscoveryEventSummary(
+        id=event.id,
+        workspace_id=event.workspace_id,
+        primary_article_id=event.primary_article_id,
+        title=event.title,
+        summary=event.summary,
+        categories=list(event.categories or []),
+        entities=list(event.entities or []),
+        earliest_published_at=event.earliest_published_at,
+        latest_published_at=event.latest_published_at,
+        source_count=event.source_count,
+        article_count=event.article_count,
+        attributions=attributions,
+        created_at=event.created_at,
+        updated_at=event.updated_at,
     )
 
 
@@ -167,6 +227,9 @@ def create_source(
         )
 
     now = _utcnow()
+    inferred_identity, inferred_verification = infer_source_identity(
+        payload.endpoint_url, payload.name
+    )
     source = Source(
         workspace_id=workspace_id,
         created_by_id=user_id,
@@ -176,6 +239,10 @@ def create_source(
         poll_interval_seconds=payload.poll_interval_seconds,
         poll_schedule=payload.poll_schedule.strip(),
         is_active=payload.is_active,
+        source_identity=(payload.source_identity or inferred_identity).strip(),
+        verification_status=payload.verification_status or inferred_verification,
+        health_status="healthy" if payload.is_active else "paused",
+        max_retries=payload.max_retries,
         config_json=dict(payload.config_json),
         next_poll_at=(
             (now + timedelta(seconds=payload.poll_interval_seconds)) if payload.is_active else None
@@ -221,13 +288,22 @@ def update_source(
         source.poll_schedule = payload.poll_schedule.strip()
     if payload.config_json is not None:
         source.config_json = dict(payload.config_json)
+    if payload.source_identity is not None:
+        source.source_identity = payload.source_identity.strip()
+    if payload.verification_status is not None:
+        source.verification_status = payload.verification_status
+    if payload.max_retries is not None:
+        source.max_retries = payload.max_retries
     if payload.is_active is not None:
         source.is_active = payload.is_active
 
     if source.is_active:
         source.next_poll_at = now + timedelta(seconds=source.poll_interval_seconds)
+        if source.health_status == "paused":
+            source.health_status = "healthy" if source.consecutive_failures == 0 else "degraded"
     else:
         source.next_poll_at = None
+        source.health_status = "paused"
 
     db.add(source)
     db.commit()
@@ -402,6 +478,135 @@ def _find_duplicate_article(
     return None
 
 
+def _attach_article_to_discovery_event(
+    db: Session,
+    *,
+    article: NormalizedArticle,
+    source: Source,
+) -> DiscoveryEvent:
+    """Cluster a normalized article into a DiscoveryEvent with per-source attribution."""
+    existing_attr = db.scalar(
+        select(EventAttribution).where(EventAttribution.article_id == article.id)
+    )
+    if existing_attr is not None:
+        existing_event = db.scalar(
+            select(DiscoveryEvent).where(DiscoveryEvent.id == existing_attr.discovery_event_id)
+        )
+        if existing_event is not None:
+            return existing_event
+
+    target_event: DiscoveryEvent | None = None
+    if article.is_duplicate and article.duplicate_of_id is not None:
+        primary_attr = db.scalar(
+            select(EventAttribution).where(EventAttribution.article_id == article.duplicate_of_id)
+        )
+        if primary_attr is not None:
+            target_event = db.scalar(
+                select(DiscoveryEvent).where(DiscoveryEvent.id == primary_attr.discovery_event_id)
+            )
+        if target_event is None:
+            target_event = db.scalar(
+                select(DiscoveryEvent).where(
+                    DiscoveryEvent.primary_article_id == article.duplicate_of_id
+                )
+            )
+
+    if target_event is None:
+        categories = classify_discovery(article.title, article.content_text)
+        entities = extract_entities(article.title, article.content_text)
+        target_event = DiscoveryEvent(
+            workspace_id=article.workspace_id,
+            primary_article_id=article.duplicate_of_id or article.id,
+            title=article.title,
+            summary=article.content_text[:600] if article.content_text else "",
+            categories=categories,
+            entities=entities,
+            earliest_published_at=article.published_at,
+            latest_published_at=article.published_at,
+            source_count=1,
+            article_count=1,
+            embedding=article.embedding,
+        )
+        db.add(target_event)
+        db.flush()
+
+    attribution = EventAttribution(
+        workspace_id=article.workspace_id,
+        discovery_event_id=target_event.id,
+        article_id=article.id,
+        source_id=source.id,
+        source_url=article.canonical_url,
+        publisher=article.publisher,
+        published_at=article.published_at,
+        source_identity=source.source_identity,
+        verification_status=source.verification_status,
+        match_type=article.duplicate_match_type or "primary",
+        match_score=article.duplicate_score if article.duplicate_score is not None else 1.0,
+    )
+    db.add(attribution)
+    db.flush()
+
+    attrs = db.scalars(
+        select(EventAttribution).where(EventAttribution.discovery_event_id == target_event.id)
+    ).all()
+    target_event.article_count = len(attrs)
+    target_event.source_count = len({a.source_id for a in attrs})
+    pub_dates = [_ensure_utc(a.published_at) for a in attrs if a.published_at is not None]
+    target_event.earliest_published_at = min(pub_dates) if pub_dates else None
+    target_event.latest_published_at = max(pub_dates) if pub_dates else None
+
+    merged_categories = list(target_event.categories or [])
+    for cat in classify_discovery(article.title, article.content_text):
+        if cat not in merged_categories:
+            merged_categories.append(cat)
+    target_event.categories = merged_categories
+
+    merged_entities = list(target_event.entities or [])
+    for ent in extract_entities(article.title, article.content_text):
+        if ent not in merged_entities:
+            merged_entities.append(ent)
+    target_event.entities = merged_entities
+
+    db.add(target_event)
+    db.flush()
+    return target_event
+
+
+def cluster_workspace_articles(db: Session, *, workspace_id: uuid.UUID) -> list[DiscoveryEvent]:
+    """Cluster any unattributed articles in a workspace into discovery events."""
+    articles = db.scalars(
+        select(NormalizedArticle)
+        .where(NormalizedArticle.workspace_id == workspace_id)
+        .order_by(NormalizedArticle.is_duplicate.asc(), NormalizedArticle.created_at.asc())
+    ).all()
+    sources_by_id = {
+        s.id: s for s in db.scalars(select(Source).where(Source.workspace_id == workspace_id)).all()
+    }
+    for article in articles:
+        src = sources_by_id.get(article.source_id)
+        if src is not None:
+            _attach_article_to_discovery_event(db, article=article, source=src)
+    db.commit()
+    return list_discovery_events(db, workspace_id=workspace_id)
+
+
+def list_discovery_events(
+    db: Session, *, workspace_id: uuid.UUID, limit: int = 100
+) -> list[DiscoveryEvent]:
+    """List clustered discovery events with per-source attributions for a workspace."""
+    events = list(
+        db.scalars(
+            select(DiscoveryEvent)
+            .where(DiscoveryEvent.workspace_id == workspace_id)
+            .order_by(DiscoveryEvent.created_at.desc())
+            .limit(limit)
+        ).all()
+    )
+    for event in events:
+        _ = event.attributions
+    return events
+
+
 def ingest_source(
     db: Session,
     *,
@@ -410,8 +615,10 @@ def ingest_source(
     raw_content: str | None = None,
     content_type: str | None = None,
     raise_on_duplicate_run: bool = True,
+    retry_of_run_id: uuid.UUID | None = None,
+    retry_count: int = 0,
 ) -> IngestionRun | None:
-    """Execute an idempotent ingestion run, store raw payloads, normalize, and deduplicate."""
+    """Execute an idempotent ingestion run, store raw payloads, normalize, and cluster."""
     if not source.is_active:
         raise BadRequestError("Cannot ingest an inactive source")
 
@@ -425,6 +632,9 @@ def ingest_source(
         source_id=source.id,
         idempotency_key=effective_key,
         status="running",
+        retry_count=retry_count,
+        retry_of_run_id=retry_of_run_id,
+        outcome="pending",
         window_start=now - timedelta(seconds=source.poll_interval_seconds),
         window_end=now,
         started_at=now,
@@ -516,28 +726,138 @@ def ingest_source(
             )
             db.add(article)
             db.flush()
+            _attach_article_to_discovery_event(db, article=article, source=source)
 
         run.status = "completed"
+        run.outcome = "retried_success" if retry_of_run_id is not None else "success"
         run.fetched_count = len(items)
         run.new_count = new_count
         run.duplicate_count = duplicate_count
         run.completed_at = _utcnow()
 
         source.last_polled_at = run.completed_at
+        source.last_success_at = run.completed_at
         source.next_poll_at = run.completed_at + timedelta(seconds=source.poll_interval_seconds)
         source.last_error = None
+        source.consecutive_failures = 0
+        source.retry_count = 0
+        source.next_retry_at = None
+        source.health_status = "healthy"
         db.add(run)
         db.add(source)
         db.commit()
         db.refresh(run)
         return run
     except Exception as exc:
+        failed_at = _utcnow()
         run.status = "failed"
+        run.outcome = "retried_failed" if retry_of_run_id is not None else "failed"
         run.error_message = str(exc)
-        run.completed_at = _utcnow()
+        run.completed_at = failed_at
+
+        source.consecutive_failures = (source.consecutive_failures or 0) + 1
+        source.total_failures = (source.total_failures or 0) + 1
+        source.last_failure_at = failed_at
         source.last_error = str(exc)
+        source.retry_count = source.consecutive_failures
+        if source.consecutive_failures <= source.max_retries:
+            backoff_seconds = min(3600, 60 * (2 ** max(0, source.consecutive_failures - 1)))
+            source.next_retry_at = failed_at + timedelta(seconds=backoff_seconds)
+            source.health_status = "degraded"
+        else:
+            source.next_retry_at = None
+            source.health_status = "failing"
+
         db.add(run)
         db.add(source)
         db.commit()
         db.refresh(run)
         return run
+
+
+def compute_retry_status(source: Source) -> str:
+    """Compute a human-readable retry status for a source."""
+    if not source.is_active:
+        return "paused"
+    if source.consecutive_failures == 0:
+        return "none"
+    if source.consecutive_failures <= source.max_retries and source.next_retry_at is not None:
+        return "scheduled"
+    return "exhausted"
+
+
+def get_source_health(db: Session, *, source: Source) -> SourceHealthResponse:
+    """Return source health, failure counters, retry status, and recent ingestion history."""
+    recent_runs = db.scalars(
+        select(IngestionRun)
+        .where(IngestionRun.source_id == source.id)
+        .order_by(IngestionRun.started_at.desc())
+        .limit(20)
+    ).all()
+    return SourceHealthResponse(
+        source_id=source.id,
+        workspace_id=source.workspace_id,
+        name=source.name,
+        is_active=source.is_active,
+        source_identity=source.source_identity,
+        verification_status=source.verification_status,
+        health_status=source.health_status if source.is_active else "paused",
+        retry_status=compute_retry_status(source),
+        consecutive_failures=source.consecutive_failures,
+        total_failures=source.total_failures,
+        retry_count=source.retry_count,
+        max_retries=source.max_retries,
+        next_retry_at=source.next_retry_at,
+        last_error=source.last_error,
+        last_success_at=source.last_success_at,
+        last_failure_at=source.last_failure_at,
+        recent_runs=[serialize_run(r) for r in recent_runs],
+    )
+
+
+def retry_source_ingestion(
+    db: Session,
+    *,
+    source: Source,
+    run_id: uuid.UUID | None = None,
+    raw_content: str | None = None,
+    content_type: str | None = None,
+) -> IngestionRun:
+    """Retry a failed ingestion run and record retry count and outcome in ingestion history."""
+    target_run: IngestionRun | None = None
+    if run_id is not None:
+        target_run = db.scalar(
+            select(IngestionRun).where(
+                IngestionRun.id == run_id,
+                IngestionRun.source_id == source.id,
+            )
+        )
+        if target_run is None:
+            raise NotFoundError("Ingestion run not found")
+    else:
+        target_run = db.scalar(
+            select(IngestionRun)
+            .where(
+                IngestionRun.source_id == source.id,
+                IngestionRun.status == "failed",
+            )
+            .order_by(IngestionRun.started_at.desc())
+            .limit(1)
+        )
+        if target_run is None:
+            raise BadRequestError("No failed ingestion run found to retry")
+
+    next_retry_count = (target_run.retry_count or 0) + 1
+    retry_key = f"retry:{target_run.id}:{next_retry_count}:{uuid.uuid4().hex[:8]}"
+    retried_run = ingest_source(
+        db,
+        source=source,
+        idempotency_key=retry_key,
+        raw_content=raw_content,
+        content_type=content_type,
+        raise_on_duplicate_run=False,
+        retry_of_run_id=target_run.id,
+        retry_count=next_retry_count,
+    )
+    assert retried_run is not None
+    return retried_run
