@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0009_research_jobs_and_reports"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0010_content_projects_scripts"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -312,6 +312,46 @@ curl -fsS -X POST "${API_URL}/api/v1/research/${research_job_id}/follow-up" \
   -H "X-Workspace-ID: ${team_ws_id}" \
   -H "Content-Type: application/json" \
   -d '{"focus_prompt":"Verify developer adoption signals"}' | grep "\"parent_job_id\":\"${research_job_id}\"" >/dev/null
+
+echo "Checking Script Generation, Editing, Regeneration, Versions, and Translation at ${API_URL}"
+research_report_id="$(printf '%s' "${research_report}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+content_proj="$(curl -fsS -X POST "${API_URL}/api/v1/content/projects" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d "{\"title\":\"Agentic Smoke Script\",\"topic\":\"Agentic Runtime\",\"research_report_id\":\"${research_report_id}\",\"audience\":\"developers\",\"language\":\"en\",\"tone\":\"technical\",\"video_format\":\"explainer\",\"duration_seconds\":180,\"platform\":\"youtube\",\"content_category\":\"tech_review\"}")"
+content_proj_id="$(printf '%s' "${content_proj}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+
+gen_script="$(curl -fsS -X POST "${API_URL}/api/v1/content/projects/${content_proj_id}/scripts" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{}')"
+script_id="$(printf '%s' "${gen_script}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+printf '%s\n' "${gen_script}" | grep '"scenes":' >/dev/null
+printf '%s\n' "${gen_script}" | grep '"call_to_action":' >/dev/null
+
+curl -fsS -X PATCH "${API_URL}/api/v1/content/scripts/${script_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"hook":"Smoke-edited hook"}' | grep '"current_version_number":2' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/content/scripts/${script_id}/regenerate" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"section":"conclusion","instructions":"Keep concise"}' | grep '"current_version_number":3' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/content/scripts/${script_id}/versions" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"version_number":3' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/content/scripts/${script_id}/translate" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"target_language":"es"}' | grep "\"parent_script_id\":\"${script_id}\"" >/dev/null
 
 curl -fsS "${API_URL}/api/v1/sources/${src_id}/health" \
   -H "Authorization: Bearer ${owner_jwt}" \

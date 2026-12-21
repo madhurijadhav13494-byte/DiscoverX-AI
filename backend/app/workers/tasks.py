@@ -9,6 +9,7 @@ from sqlalchemy import or_, select
 
 from app.core.config import get_settings
 from app.db.session import get_session_factory
+from app.modules.content import models as _content_models  # noqa: F401
 from app.modules.discoveries import models as _discoveries_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
 from app.modules.research import models as _research_models  # noqa: F401
