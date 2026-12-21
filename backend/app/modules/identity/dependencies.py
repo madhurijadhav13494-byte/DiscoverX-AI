@@ -16,6 +16,10 @@ from app.db.session import get_db
 from app.modules.identity.models import Role, User, UserSession, Workspace, WorkspaceMember
 from app.modules.identity.schemas import AuthContext
 from app.modules.identity.security import decode_access_token
+from app.modules.identity.subscriptions import (
+    is_feature_entitled,
+    resolve_subscription_entitlements,
+)
 from app.modules.identity.tenant import WORKSPACE_ID_HEADER, get_current_workspace_id
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -166,6 +170,46 @@ def require_roles(*allowed_roles: str) -> Callable[..., AuthContext]:
             raise AuthorizationError(
                 "Insufficient workspace role",
                 details={"allowed_roles": list(allowed_roles), "role": context.role_name},
+            )
+        return context
+
+    return _dependency
+
+
+def require_subscription_feature(feature_key: str) -> Callable[..., AuthContext]:
+    """Return a FastAPI dependency enforcing workspace subscription feature entitlement."""
+
+    def _dependency(
+        context: Annotated[AuthContext, Depends(get_workspace_context)],
+        db: Annotated[Session, Depends(get_db)],
+    ) -> AuthContext:
+        workspace = db.scalar(
+            select(Workspace).where(
+                Workspace.id == context.workspace_id,
+                Workspace.deleted_at.is_(None),
+                Workspace.is_active.is_(True),
+            )
+        )
+        if workspace is None:
+            raise AuthorizationError("Workspace does not exist or is inactive")
+
+        entitlements = resolve_subscription_entitlements(
+            workspace.subscription_plan,
+            workspace.subscription_status,
+        )
+        if not is_feature_entitled(
+            workspace.subscription_plan,
+            workspace.subscription_status,
+            feature_key,
+        ):
+            raise AuthorizationError(
+                f"Workspace subscription ({entitlements.plan}/{entitlements.status}) "
+                f"does not include feature '{feature_key}'",
+                details={
+                    "feature": feature_key,
+                    "subscription_plan": entitlements.plan,
+                    "subscription_status": entitlements.status,
+                },
             )
         return context
 

@@ -281,3 +281,163 @@ async def test_workspace_creation_invitations_and_tenant_isolation_with_seeded_d
         headers=member_headers,
     )
     assert unknown_ws_res.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_workspace_subscription_and_feature_access_with_seeded_data(
+    async_client: httpx.AsyncClient,
+    owner_auth_headers: dict[str, str],
+    seeded_db: tuple[Any, dict[str, object]],
+) -> None:
+    _, seed_info = seeded_db
+    ws_id = str(seed_info["workspace_primary_id"])
+
+    # Default workspace starts on free/active
+    sub_res = await async_client.get(
+        f"/api/v1/identity/workspaces/{ws_id}/subscription",
+        headers=owner_auth_headers,
+    )
+    assert sub_res.status_code == 200
+    assert sub_res.json()["plan"] == "free"
+    assert sub_res.json()["status"] == "active"
+
+    # Basic feature is allowed on free, paid feature is locked
+    basic_res = await async_client.get(
+        f"/api/v1/identity/workspaces/{ws_id}/features/discovery_basic",
+        headers=owner_auth_headers,
+    )
+    assert basic_res.status_code == 200
+    assert basic_res.json()["allowed"] is True
+
+    locked_res = await async_client.get(
+        f"/api/v1/identity/workspaces/{ws_id}/features/video_studio",
+        headers=owner_auth_headers,
+    )
+    assert locked_res.status_code == 403
+
+    # Upgrade workspace to pro/active
+    upgrade_res = await async_client.patch(
+        f"/api/v1/identity/workspaces/{ws_id}/subscription",
+        headers=owner_auth_headers,
+        json={"plan": "pro", "status": "active"},
+    )
+    assert upgrade_res.status_code == 200
+    assert upgrade_res.json()["plan"] == "pro"
+    assert "video_studio" in upgrade_res.json()["entitled_features"]
+
+    unlocked_res = await async_client.get(
+        f"/api/v1/identity/workspaces/{ws_id}/features/video_studio",
+        headers=owner_auth_headers,
+    )
+    assert unlocked_res.status_code == 200
+    assert unlocked_res.json()["allowed"] is True
+
+    # Marking subscription past_due restricts paid features and member invitations
+    past_due_res = await async_client.patch(
+        f"/api/v1/identity/workspaces/{ws_id}/subscription",
+        headers=owner_auth_headers,
+        json={"status": "past_due"},
+    )
+    assert past_due_res.status_code == 200
+    assert past_due_res.json()["status"] == "past_due"
+
+    restricted_res = await async_client.get(
+        f"/api/v1/identity/workspaces/{ws_id}/features/video_studio",
+        headers=owner_auth_headers,
+    )
+    assert restricted_res.status_code == 403
+
+    blocked_invite_res = await async_client.post(
+        f"/api/v1/identity/workspaces/{ws_id}/invitations",
+        headers=owner_auth_headers,
+        json={"email": "blocked-invite@discoverx.ai", "role": "member"},
+    )
+    assert blocked_invite_res.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_secure_account_deletion_and_data_export_flow(
+    async_client: httpx.AsyncClient,
+) -> None:
+    clear_email_outbox()
+    email = "delete-me@discoverx.ai"
+    password = "DeletePass123!"
+
+    reg_res = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": password, "full_name": "Delete Candidate"},
+    )
+    assert reg_res.status_code == 201
+    await async_client.post(
+        "/api/v1/auth/verify-email",
+        json={"token": reg_res.json()["verification_token"]},
+    )
+
+    login_res = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login_res.status_code == 200
+    headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+    # Create an extra workspace so content/workspace removal is exercised
+    ws_res = await async_client.post(
+        "/api/v1/identity/workspaces",
+        headers=headers,
+        json={"name": "Disposable Studio"},
+    )
+    assert ws_res.status_code == 201
+
+    # 1. Data export returns user, workspaces, and sessions without secrets
+    export_res = await async_client.get("/api/v1/identity/me/export", headers=headers)
+    assert export_res.status_code == 200
+    export_data = export_res.json()
+    assert export_data["user"]["email"] == email
+    assert "hashed_password" not in export_data["user"]
+    assert len(export_data["workspaces"]) == 2
+    assert len(export_data["sessions"]) >= 1
+
+    # 2. Request account deletion
+    del_req_res = await async_client.post(
+        "/api/v1/identity/me/delete-request",
+        headers=headers,
+    )
+    assert del_req_res.status_code == 200
+    del_req_data = del_req_res.json()
+    assert del_req_data["export_url"] == "/api/v1/identity/me/export"
+    confirm_token = del_req_data["confirmation_token"]
+    assert confirm_token
+
+    outbox = get_email_outbox()
+    assert any(m.template == "account_deletion_confirmation" for m in outbox)
+
+    # Wrong confirmation phrase is rejected
+    bad_phrase = await async_client.post(
+        "/api/v1/identity/me/delete-confirm",
+        headers=headers,
+        json={"confirmation_token": confirm_token, "confirmation_phrase": "NOPE"},
+    )
+    assert bad_phrase.status_code == 422
+
+    # 3. Confirm account deletion -> removes account/content and offers final export
+    del_confirm_res = await async_client.post(
+        "/api/v1/identity/me/delete-confirm",
+        headers=headers,
+        json={"confirmation_token": confirm_token, "confirmation_phrase": "DELETE"},
+    )
+    assert del_confirm_res.status_code == 200
+    confirm_data = del_confirm_res.json()
+    assert confirm_data["deleted"] is True
+    assert confirm_data["removed_workspaces_count"] == 2
+    assert confirm_data["revoked_sessions_count"] >= 1
+    assert confirm_data["data_export"]["user"]["email"] == email
+
+    # 4. Old JWT and login are permanently rejected
+    me_after_delete = await async_client.get("/api/v1/identity/me", headers=headers)
+    assert me_after_delete.status_code == 401
+
+    login_after_delete = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login_after_delete.status_code == 401

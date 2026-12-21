@@ -20,6 +20,9 @@ interface IdentityMe {
   session_id: string | null;
   workspace_id: string | null;
   role: string | null;
+  subscription_plan?: string | null;
+  subscription_status?: string | null;
+  entitled_features?: string[];
 }
 
 interface WorkspaceSummary {
@@ -29,6 +32,9 @@ interface WorkspaceSummary {
   owner_id: string;
   role: string;
   is_active: boolean;
+  subscription_plan?: string;
+  subscription_status?: string;
+  entitled_features?: string[];
 }
 
 interface SessionSummary {
@@ -123,6 +129,16 @@ export function AccountWorkspacePanel() {
   const [lastInviteToken, setLastInviteToken] = useState<string | null>(null);
   const [acceptInviteToken, setAcceptInviteToken] = useState("");
 
+  // Subscription & account deletion state
+  const [subPlan, setSubPlan] = useState<"free" | "pro" | "enterprise">("free");
+  const [subStatus, setSubStatus] = useState<"active" | "trialing" | "past_due" | "canceled">("active");
+  const [entitledFeatures, setEntitledFeatures] = useState<string[]>([]);
+  const [featureCheckResult, setFeatureCheckResult] = useState<string | null>(null);
+  const [deletionRequested, setDeletionRequested] = useState(false);
+  const [deleteToken, setDeleteToken] = useState("");
+  const [deletePhrase, setDeletePhrase] = useState("");
+  const [exportedDataJson, setExportedDataJson] = useState<string | null>(null);
+
   const clearFeedback = () => {
     setStatusMessage(null);
     setErrorMessage(null);
@@ -197,8 +213,19 @@ export function AccountWorkspacePanel() {
             resolvedWsId
           );
           setMembers(memberList);
+
+          const subData = await apiFetch(
+            `/api/v1/identity/workspaces/${resolvedWsId}/subscription`,
+            undefined,
+            authToken,
+            resolvedWsId
+          );
+          setSubPlan(subData.plan || "free");
+          setSubStatus(subData.status || "active");
+          setEntitledFeatures(subData.entitled_features || []);
         } else {
           setMembers([]);
+          setEntitledFeatures([]);
         }
       } catch {
         if (typeof window !== "undefined" && typeof window.localStorage?.removeItem === "function") {
@@ -458,6 +485,118 @@ export function AccountWorkspacePanel() {
       }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to accept invitation");
+    }
+  };
+
+  const handleUpdateSubscription = async (e: FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    if (!activeWorkspaceId) return;
+    try {
+      const subData = await apiFetch(
+        `/api/v1/identity/workspaces/${activeWorkspaceId}/subscription`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ plan: subPlan, status: subStatus }),
+        }
+      );
+      setSubPlan(subData.plan);
+      setSubStatus(subData.status);
+      setEntitledFeatures(subData.entitled_features || []);
+      setFeatureCheckResult(null);
+      setStatusMessage(`Subscription updated to ${subData.plan} (${subData.status}).`);
+      if (token) {
+        await loadAccountData(token, activeWorkspaceId);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to update subscription");
+    }
+  };
+
+  const handleCheckFeatureAccess = async (featureKey: string) => {
+    clearFeedback();
+    if (!activeWorkspaceId) return;
+    try {
+      const res = await apiFetch(
+        `/api/v1/identity/workspaces/${activeWorkspaceId}/features/${featureKey}`
+      );
+      setFeatureCheckResult(`${res.feature}: Unlocked (${res.plan}/${res.status})`);
+    } catch (err) {
+      setFeatureCheckResult(
+        `${featureKey}: Locked (${err instanceof Error ? err.message : "Upgrade required"})`
+      );
+    }
+  };
+
+  const handleExportAccountData = async () => {
+    clearFeedback();
+    try {
+      const exportPayload = await apiFetch("/api/v1/identity/me/export");
+      const formatted = JSON.stringify(exportPayload, null, 2);
+      setExportedDataJson(formatted);
+      if (typeof window !== "undefined" && typeof Blob !== "undefined" && typeof URL.createObjectURL === "function") {
+        const blob = new Blob([formatted], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = "discoverx-account-export.json";
+        anchor.click();
+        URL.revokeObjectURL(url);
+      }
+      setStatusMessage("Account data export is ready.");
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to export account data");
+    }
+  };
+
+  const handleRequestAccountDeletion = async () => {
+    clearFeedback();
+    try {
+      const res = await apiFetch("/api/v1/identity/me/delete-request", {
+        method: "POST",
+      });
+      setDeletionRequested(true);
+      if (res.confirmation_token) {
+        setDeleteToken(res.confirmation_token);
+      }
+      setStatusMessage(
+        res.message || "Account deletion requested. Download your data export before confirming."
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to request account deletion");
+    }
+  };
+
+  const handleConfirmAccountDeletion = async (e: FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    try {
+      const res = await apiFetch("/api/v1/identity/me/delete-confirm", {
+        method: "POST",
+        body: JSON.stringify({
+          confirmation_token: deleteToken,
+          confirmation_phrase: deletePhrase,
+        }),
+      });
+      if (res.data_export) {
+        setExportedDataJson(JSON.stringify(res.data_export, null, 2));
+      }
+      if (typeof window !== "undefined" && typeof window.localStorage?.removeItem === "function") {
+        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+      }
+      setToken(null);
+      setMe(null);
+      setWorkspaces([]);
+      setSessions([]);
+      setMembers([]);
+      setActiveWorkspaceId(null);
+      setDeletionRequested(false);
+      setDeleteToken("");
+      setDeletePhrase("");
+      setAuthTab("login");
+      setStatusMessage("Account deleted. Your final data export was generated.");
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to confirm account deletion");
     }
   };
 
@@ -841,6 +980,140 @@ export function AccountWorkspacePanel() {
                 Accept Invitation
               </button>
             </form>
+          </div>
+
+          {activeWorkspaceId ? (
+            <div data-testid="subscription-section" style={{ display: "flex", flexDirection: "column", gap: "12px", paddingTop: "12px", borderTop: `1px solid ${theme.colors.border}` }}>
+              <h3 style={{ margin: 0, fontSize: "1rem", color: theme.colors.primary }}>Workspace Subscription &amp; Feature Access</h3>
+              <div data-testid="entitled-features-list" style={{ fontSize: "0.85rem", color: theme.colors.textMuted }}>
+                Plan: <strong>{subPlan}</strong> ({subStatus}) &middot; Entitled features:{" "}
+                <span>{entitledFeatures.join(", ") || "none"}</span>
+              </div>
+
+              <form onSubmit={(e) => void handleUpdateSubscription(e)} data-testid="subscription-form" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", maxWidth: "560px" }}>
+                <select
+                  aria-label="Subscription Plan"
+                  value={subPlan}
+                  onChange={(e) => setSubPlan(e.target.value as "free" | "pro" | "enterprise")}
+                  style={{ ...inputStyle, width: "150px" }}
+                >
+                  <option value="free">free</option>
+                  <option value="pro">pro</option>
+                  <option value="enterprise">enterprise</option>
+                </select>
+                <select
+                  aria-label="Subscription Status"
+                  value={subStatus}
+                  onChange={(e) => setSubStatus(e.target.value as "active" | "trialing" | "past_due" | "canceled")}
+                  style={{ ...inputStyle, width: "150px" }}
+                >
+                  <option value="active">active</option>
+                  <option value="trialing">trialing</option>
+                  <option value="past_due">past_due</option>
+                  <option value="canceled">canceled</option>
+                </select>
+                <button type="submit" style={buttonPrimaryStyle}>
+                  Update Subscription
+                </button>
+              </form>
+
+              <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  data-testid="feature-access-check-button"
+                  onClick={() => void handleCheckFeatureAccess("video_studio")}
+                  style={buttonSecondaryStyle}
+                >
+                  Check Video Studio Access
+                </button>
+                {featureCheckResult ? (
+                  <span data-testid="feature-access-status" style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+                    {featureCheckResult}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          <div data-testid="account-deletion-section" style={{ display: "flex", flexDirection: "column", gap: "12px", paddingTop: "12px", borderTop: `1px solid ${theme.colors.border}` }}>
+            <h3 style={{ margin: 0, fontSize: "1rem", color: "#b91c1c" }}>Data Export &amp; Account Deletion</h3>
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-testid="export-data-button"
+                onClick={() => void handleExportAccountData()}
+                style={buttonSecondaryStyle}
+              >
+                Download Data Export
+              </button>
+              <button
+                type="button"
+                data-testid="request-delete-account-button"
+                onClick={() => void handleRequestAccountDeletion()}
+                style={{ ...buttonSecondaryStyle, borderColor: "#b91c1c", color: "#b91c1c" }}
+              >
+                Request Account Deletion
+              </button>
+            </div>
+
+            {deletionRequested ? (
+              <form
+                onSubmit={(e) => void handleConfirmAccountDeletion(e)}
+                data-testid="confirm-delete-account-form"
+                style={{ display: "flex", flexDirection: "column", gap: "10px", maxWidth: "460px" }}
+              >
+                <p data-testid="delete-export-offer" style={{ margin: 0, fontSize: "0.85rem", color: theme.colors.textMuted }}>
+                  Download your data export above before confirming permanent deletion.
+                </p>
+                <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+                  Deletion Confirmation Token
+                  <input
+                    type="text"
+                    required
+                    value={deleteToken}
+                    onChange={(e) => setDeleteToken(e.target.value)}
+                    placeholder="Confirmation token"
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+                  Type DELETE to confirm
+                  <input
+                    type="text"
+                    required
+                    value={deletePhrase}
+                    onChange={(e) => setDeletePhrase(e.target.value)}
+                    placeholder="DELETE"
+                    style={inputStyle}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  data-testid="confirm-delete-account-button"
+                  style={{ ...buttonPrimaryStyle, backgroundColor: "#b91c1c" }}
+                >
+                  Confirm Account Deletion
+                </button>
+              </form>
+            ) : null}
+
+            {exportedDataJson ? (
+              <pre
+                data-testid="exported-data-preview"
+                style={{
+                  margin: 0,
+                  padding: "10px",
+                  borderRadius: theme.radii.sm,
+                  backgroundColor: theme.colors.surfaceMuted,
+                  border: `1px solid ${theme.colors.border}`,
+                  fontSize: "0.75rem",
+                  maxHeight: "180px",
+                  overflow: "auto",
+                }}
+              >
+                {exportedDataJson}
+              </pre>
+            ) : null}
           </div>
         </div>
       )}

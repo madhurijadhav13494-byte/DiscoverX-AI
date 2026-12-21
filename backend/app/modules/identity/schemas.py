@@ -66,6 +66,9 @@ class IdentityMeResponse(BaseModel):
     workspace_id: uuid.UUID | None = None
     role: str | None = None
     permissions: list[str] = Field(default_factory=list)
+    subscription_plan: str | None = None
+    subscription_status: str | None = None
+    entitled_features: list[str] = Field(default_factory=list)
 
 
 class RegisterRequest(BaseModel):
@@ -138,6 +141,9 @@ class WorkspaceSummary(BaseModel):
     owner_id: uuid.UUID
     role: str
     is_active: bool
+    subscription_plan: str = "free"
+    subscription_status: str = "active"
+    entitled_features: list[str] = Field(default_factory=list)
 
 
 class LoginResponse(BaseModel):
@@ -287,3 +293,74 @@ class AcceptInvitationRequest(BaseModel):
     """Accept workspace invitation request payload."""
 
     token: str = Field(min_length=8, max_length=256)
+
+
+class WorkspaceSubscriptionResponse(BaseModel):
+    """Workspace subscription state and resolved feature entitlements."""
+
+    workspace_id: uuid.UUID
+    plan: Literal["free", "pro", "enterprise"]
+    status: Literal["active", "trialing", "past_due", "canceled"]
+    max_members: int
+    entitled_features: list[str] = Field(default_factory=list)
+    updated_at: datetime | None = None
+
+
+class WorkspaceSubscriptionUpdateRequest(BaseModel):
+    """Update workspace subscription plan or status."""
+
+    plan: Literal["free", "pro", "enterprise"] | None = None
+    status: Literal["active", "trialing", "past_due", "canceled"] | None = None
+
+
+class FeatureAccessResponse(BaseModel):
+    """Result of checking subscription-aware feature access for a workspace."""
+
+    workspace_id: uuid.UUID
+    feature: str
+    allowed: bool
+    plan: str
+    status: str
+
+
+class AccountDataExport(BaseModel):
+    """Portable JSON export of a user's account, workspaces, sessions, and invitations."""
+
+    exported_at: datetime
+    user: dict[str, Any]
+    workspaces: list[dict[str, Any]] = Field(default_factory=list)
+    sessions: list[dict[str, Any]] = Field(default_factory=list)
+    invitations_sent: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AccountDeletionRequestResponse(BaseModel):
+    """Response when requesting account deletion, including data export offer."""
+
+    message: str
+    export_url: str
+    confirmation_token: str | None = None
+
+
+class AccountDeletionConfirmRequest(BaseModel):
+    """Confirmation payload to permanently delete the authenticated user's account."""
+
+    confirmation_token: str = Field(min_length=8, max_length=256)
+    confirmation_phrase: str = Field(min_length=1, max_length=32)
+
+    @field_validator("confirmation_phrase")
+    @classmethod
+    def validate_phrase(cls, value: str) -> str:
+        cleaned = value.strip().upper()
+        if cleaned != "DELETE":
+            raise ValueError("Confirmation phrase must be 'DELETE'")
+        return cleaned
+
+
+class AccountDeletionConfirmResponse(BaseModel):
+    """Response after confirming account deletion, offering the final data export."""
+
+    deleted: bool
+    user_id: uuid.UUID
+    removed_workspaces_count: int
+    revoked_sessions_count: int
+    data_export: AccountDataExport

@@ -42,7 +42,33 @@ test("settings page supports register, verify email, login, profile/preferences,
   await createWsForm.getByRole("button", { name: "Create Workspace" }).click();
   await expect(page.getByTestId("settings-status-banner")).toContainText("E2E Team Studio");
 
-  // 5. Log out
-  await page.getByTestId("logout-button").click();
+  // 5. Subscription-aware feature access: locked on free, unlocked on pro
+  await expect(page.getByTestId("subscription-section")).toBeVisible();
+  await page.getByTestId("feature-access-check-button").click();
+  await expect(page.getByTestId("feature-access-status")).toContainText("Locked");
+
+  const subForm = page.getByTestId("subscription-form");
+  await subForm.getByLabel("Subscription Plan").selectOption("pro");
+  await subForm.getByRole("button", { name: "Update Subscription" }).click();
+  await expect(page.getByTestId("settings-status-banner")).toContainText("pro (active)");
+
+  await page.getByTestId("feature-access-check-button").click();
+  await expect(page.getByTestId("feature-access-status")).toContainText("Unlocked");
+
+  // 6. Data export & secure account deletion
+  await page.getByTestId("export-data-button").click();
+  await expect(page.getByTestId("exported-data-preview")).toContainText(uniqueEmail);
+
+  await page.getByTestId("request-delete-account-button").click();
+  await expect(page.getByTestId("confirm-delete-account-form")).toBeVisible();
+  await expect(page.getByTestId("delete-export-offer")).toBeVisible();
+
+  await page
+    .getByTestId("confirm-delete-account-form")
+    .getByPlaceholder("DELETE")
+    .fill("DELETE");
+  await page.getByTestId("confirm-delete-account-button").click();
+
   await expect(page.getByTestId("auth-portal")).toBeVisible();
+  await expect(page.getByTestId("settings-status-banner")).toContainText("Account deleted");
 });

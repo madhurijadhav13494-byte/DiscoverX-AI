@@ -11,9 +11,14 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.errors import AuthorizationError, BadRequestError, NotFoundError
 from app.db.session import get_db
-from app.modules.identity.dependencies import get_current_user, require_permissions
+from app.modules.identity.dependencies import (
+    get_current_user,
+    require_permissions,
+    require_roles,
+)
 from app.modules.identity.email import dispatch_transactional_email
 from app.modules.identity.models import (
+    AuthToken,
     Role,
     User,
     UserSession,
@@ -23,7 +28,12 @@ from app.modules.identity.models import (
 )
 from app.modules.identity.schemas import (
     AcceptInvitationRequest,
+    AccountDataExport,
+    AccountDeletionConfirmRequest,
+    AccountDeletionConfirmResponse,
+    AccountDeletionRequestResponse,
     AuthContext,
+    FeatureAccessResponse,
     IdentityMeResponse,
     PreferencesUpdateRequest,
     ProfileUpdateRequest,
@@ -33,6 +43,8 @@ from app.modules.identity.schemas import (
     WorkspaceInvitationSummary,
     WorkspaceInviteRequest,
     WorkspaceMemberSummary,
+    WorkspaceSubscriptionResponse,
+    WorkspaceSubscriptionUpdateRequest,
     WorkspaceSummary,
 )
 from app.modules.identity.security import (
@@ -41,10 +53,18 @@ from app.modules.identity.security import (
     seed_default_roles,
 )
 from app.modules.identity.service import (
+    build_account_data_export,
     build_identity_me_response,
+    build_workspace_summary,
     create_workspace_with_owner,
+    delete_user_account_and_content,
     ensure_utc,
     list_user_workspaces,
+)
+from app.modules.identity.subscriptions import (
+    ACTIVE_SUBSCRIPTION_STATUSES,
+    is_feature_entitled,
+    resolve_subscription_entitlements,
 )
 from app.modules.identity.tenant import scope_query_to_workspace
 
@@ -231,14 +251,7 @@ def create_workspace(
     )
     db.commit()
     db.refresh(workspace)
-    return WorkspaceSummary(
-        id=workspace.id,
-        name=workspace.name,
-        slug=workspace.slug,
-        owner_id=workspace.owner_id,
-        role="owner",
-        is_active=workspace.is_active,
-    )
+    return build_workspace_summary(workspace, "owner")
 
 
 @router.get("/workspaces/{workspace_id}", response_model=WorkspaceSummary)
@@ -257,14 +270,7 @@ def get_workspace(
     )
     if workspace is None:
         raise NotFoundError("Workspace not found")
-    return WorkspaceSummary(
-        id=workspace.id,
-        name=workspace.name,
-        slug=workspace.slug,
-        owner_id=workspace.owner_id,
-        role=context.role_name or "member",
-        is_active=workspace.is_active,
-    )
+    return build_workspace_summary(workspace, context.role_name or "member")
 
 
 @router.get("/workspaces/{workspace_id}/members", response_model=list[WorkspaceMemberSummary])
@@ -344,6 +350,47 @@ def invite_workspace_member(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> WorkspaceInvitationSummary:
     """Invite a user by email to join the workspace with an assigned role."""
+    workspace = db.scalar(
+        select(Workspace).where(
+            Workspace.id == context.workspace_id,
+            Workspace.deleted_at.is_(None),
+            Workspace.is_active.is_(True),
+        )
+    )
+    if workspace is None:
+        raise NotFoundError("Workspace not found")
+
+    entitlements = resolve_subscription_entitlements(
+        workspace.subscription_plan,
+        workspace.subscription_status,
+    )
+    if entitlements.status not in ACTIVE_SUBSCRIPTION_STATUSES:
+        raise AuthorizationError(
+            "Active workspace subscription is required to invite members",
+            details={
+                "subscription_plan": entitlements.plan,
+                "subscription_status": entitlements.status,
+            },
+        )
+    active_member_count = len(
+        db.scalars(
+            select(WorkspaceMember.id).where(
+                WorkspaceMember.workspace_id == context.workspace_id,
+                WorkspaceMember.deleted_at.is_(None),
+                WorkspaceMember.status == "active",
+            )
+        ).all()
+    )
+    if active_member_count >= entitlements.max_members:
+        raise AuthorizationError(
+            f"Workspace member limit ({entitlements.max_members}) reached "
+            f"for plan '{entitlements.plan}'",
+            details={
+                "subscription_plan": entitlements.plan,
+                "max_members": entitlements.max_members,
+            },
+        )
+
     roles = seed_default_roles(db)
     target_role = roles.get(payload.role)
     if target_role is None:
@@ -449,11 +496,212 @@ def accept_workspace_invitation(
     invitation.accepted_at = now
     db.commit()
 
-    return WorkspaceSummary(
-        id=workspace.id,
-        name=workspace.name,
-        slug=workspace.slug,
-        owner_id=workspace.owner_id,
-        role=role.name,
-        is_active=workspace.is_active,
+    return build_workspace_summary(workspace, role.name)
+
+
+@router.get("/workspaces/{workspace_id}/subscription", response_model=WorkspaceSubscriptionResponse)
+def get_workspace_subscription(
+    workspace_id: uuid.UUID,
+    context: Annotated[AuthContext, Depends(require_permissions("workspace:read"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> WorkspaceSubscriptionResponse:
+    """Return the workspace's subscription plan, status, and entitled features."""
+    workspace = db.scalar(
+        select(Workspace).where(
+            Workspace.id == context.workspace_id,
+            Workspace.deleted_at.is_(None),
+            Workspace.is_active.is_(True),
+        )
+    )
+    if workspace is None:
+        raise NotFoundError("Workspace not found")
+    entitlements = resolve_subscription_entitlements(
+        workspace.subscription_plan,
+        workspace.subscription_status,
+    )
+    return WorkspaceSubscriptionResponse(
+        workspace_id=workspace.id,
+        plan=entitlements.plan,  # type: ignore[arg-type]
+        status=entitlements.status,  # type: ignore[arg-type]
+        max_members=entitlements.max_members,
+        entitled_features=list(entitlements.features),
+        updated_at=(
+            ensure_utc(workspace.subscription_updated_at)
+            if workspace.subscription_updated_at
+            else None
+        ),
+    )
+
+
+@router.patch(
+    "/workspaces/{workspace_id}/subscription",
+    response_model=WorkspaceSubscriptionResponse,
+)
+def update_workspace_subscription(
+    workspace_id: uuid.UUID,
+    payload: WorkspaceSubscriptionUpdateRequest,
+    context: Annotated[AuthContext, Depends(require_roles("owner", "admin"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> WorkspaceSubscriptionResponse:
+    """Update the workspace's subscription plan or status (owner/admin only)."""
+    workspace = db.scalar(
+        select(Workspace).where(
+            Workspace.id == context.workspace_id,
+            Workspace.deleted_at.is_(None),
+            Workspace.is_active.is_(True),
+        )
+    )
+    if workspace is None:
+        raise NotFoundError("Workspace not found")
+
+    if payload.plan is not None:
+        workspace.subscription_plan = payload.plan
+    if payload.status is not None:
+        workspace.subscription_status = payload.status
+    workspace.subscription_updated_at = datetime.now(UTC)
+
+    db.commit()
+    db.refresh(workspace)
+
+    entitlements = resolve_subscription_entitlements(
+        workspace.subscription_plan,
+        workspace.subscription_status,
+    )
+    return WorkspaceSubscriptionResponse(
+        workspace_id=workspace.id,
+        plan=entitlements.plan,  # type: ignore[arg-type]
+        status=entitlements.status,  # type: ignore[arg-type]
+        max_members=entitlements.max_members,
+        entitled_features=list(entitlements.features),
+        updated_at=(
+            ensure_utc(workspace.subscription_updated_at)
+            if workspace.subscription_updated_at
+            else None
+        ),
+    )
+
+
+@router.get(
+    "/workspaces/{workspace_id}/features/{feature_key}",
+    response_model=FeatureAccessResponse,
+)
+def check_workspace_feature_access(
+    workspace_id: uuid.UUID,
+    feature_key: str,
+    context: Annotated[AuthContext, Depends(require_permissions("workspace:read"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> FeatureAccessResponse:
+    """Verify whether the workspace's subscription grants access to a specific feature."""
+    workspace = db.scalar(
+        select(Workspace).where(
+            Workspace.id == context.workspace_id,
+            Workspace.deleted_at.is_(None),
+            Workspace.is_active.is_(True),
+        )
+    )
+    if workspace is None:
+        raise NotFoundError("Workspace not found")
+
+    entitlements = resolve_subscription_entitlements(
+        workspace.subscription_plan,
+        workspace.subscription_status,
+    )
+    if not is_feature_entitled(
+        workspace.subscription_plan,
+        workspace.subscription_status,
+        feature_key,
+    ):
+        raise AuthorizationError(
+            f"Feature '{feature_key}' requires an active subscription plan that includes it",
+            details={
+                "feature": feature_key,
+                "plan": entitlements.plan,
+                "status": entitlements.status,
+            },
+        )
+
+    return FeatureAccessResponse(
+        workspace_id=workspace.id,
+        feature=feature_key,
+        allowed=True,
+        plan=entitlements.plan,
+        status=entitlements.status,
+    )
+
+
+@router.get("/me/export", response_model=AccountDataExport)
+def export_account_data(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> AccountDataExport:
+    """Export the authenticated user's account, workspaces, sessions, and invitations."""
+    return build_account_data_export(db, user)
+
+
+@router.post("/me/delete-request", response_model=AccountDeletionRequestResponse)
+def request_account_deletion(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AccountDeletionRequestResponse:
+    """Issue a single-use account deletion confirmation token and offer data export."""
+    raw_token = generate_opaque_token()
+    auth_token = AuthToken(
+        user_id=user.id,
+        token_type="account_deletion",
+        token_hash=hash_opaque_token(raw_token),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    db.add(auth_token)
+    db.commit()
+
+    dispatch_transactional_email(
+        to_email=user.email,
+        subject="Confirm your DiscoverX AI account deletion",
+        template="account_deletion_confirmation",
+        context={"user_id": str(user.id), "token": raw_token, "full_name": user.full_name},
+        settings=settings,
+    )
+
+    return AccountDeletionRequestResponse(
+        message="Account deletion requested. Download your data export before confirming.",
+        export_url="/api/v1/identity/me/export",
+        confirmation_token=raw_token if settings.environment != "production" else None,
+    )
+
+
+@router.post("/me/delete-confirm", response_model=AccountDeletionConfirmResponse)
+def confirm_account_deletion(
+    payload: AccountDeletionConfirmRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> AccountDeletionConfirmResponse:
+    """Confirm account deletion, remove account/content, revoke sessions, and return data export."""
+    token_hash = hash_opaque_token(payload.confirmation_token)
+    auth_token = db.scalar(
+        select(AuthToken).where(
+            AuthToken.token_hash == token_hash,
+            AuthToken.user_id == user.id,
+            AuthToken.token_type == "account_deletion",
+        )
+    )
+    now = datetime.now(UTC)
+    if (
+        auth_token is None
+        or auth_token.used_at is not None
+        or ensure_utc(auth_token.expires_at) <= now
+    ):
+        raise BadRequestError("Account deletion confirmation token is invalid or expired")
+
+    export_snapshot = build_account_data_export(db, user)
+    auth_token.used_at = now
+    removed_workspaces_count, revoked_sessions_count = delete_user_account_and_content(db, user)
+    db.commit()
+
+    return AccountDeletionConfirmResponse(
+        deleted=True,
+        user_id=user.id,
+        removed_workspaces_count=removed_workspaces_count,
+        revoked_sessions_count=revoked_sessions_count,
+        data_export=export_snapshot,
     )

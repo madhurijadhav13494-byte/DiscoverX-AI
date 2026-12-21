@@ -9,9 +9,22 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.modules.identity.models import Role, User, Workspace, WorkspaceMember
-from app.modules.identity.schemas import IdentityMeResponse, WorkspaceSummary
+from app.modules.identity.models import (
+    AuthToken,
+    Role,
+    User,
+    UserSession,
+    Workspace,
+    WorkspaceInvitation,
+    WorkspaceMember,
+)
+from app.modules.identity.schemas import (
+    AccountDataExport,
+    IdentityMeResponse,
+    WorkspaceSummary,
+)
 from app.modules.identity.security import seed_default_roles
+from app.modules.identity.subscriptions import resolve_subscription_entitlements
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9]+")
 
@@ -58,6 +71,25 @@ def create_workspace_with_owner(
     return workspace
 
 
+def build_workspace_summary(workspace: Workspace, role_name: str) -> WorkspaceSummary:
+    """Serialize a Workspace with its caller role and resolved subscription entitlements."""
+    entitlements = resolve_subscription_entitlements(
+        workspace.subscription_plan,
+        workspace.subscription_status,
+    )
+    return WorkspaceSummary(
+        id=workspace.id,
+        name=workspace.name,
+        slug=workspace.slug,
+        owner_id=workspace.owner_id,
+        role=role_name,
+        is_active=workspace.is_active,
+        subscription_plan=entitlements.plan,
+        subscription_status=entitlements.status,
+        entitled_features=list(entitlements.features),
+    )
+
+
 def list_user_workspaces(db: Session, user_id: uuid.UUID) -> list[WorkspaceSummary]:
     """Return all active workspaces where the user has an active membership."""
     rows = db.execute(
@@ -73,17 +105,7 @@ def list_user_workspaces(db: Session, user_id: uuid.UUID) -> list[WorkspaceSumma
         )
         .order_by(Workspace.created_at.asc())
     ).all()
-    return [
-        WorkspaceSummary(
-            id=ws.id,
-            name=ws.name,
-            slug=ws.slug,
-            owner_id=ws.owner_id,
-            role=role.name,
-            is_active=ws.is_active,
-        )
-        for ws, role in rows
-    ]
+    return [build_workspace_summary(ws, role.name) for ws, role in rows]
 
 
 def build_identity_me_response(
@@ -93,25 +115,37 @@ def build_identity_me_response(
     workspace_id: uuid.UUID | None = None,
     session_id: uuid.UUID | None = None,
 ) -> IdentityMeResponse:
-    """Build the serialized IdentityMeResponse including active workspace RBAC info."""
+    """Build the serialized IdentityMeResponse including active workspace RBAC and subscription."""
     role_name: str | None = None
     permissions: list[str] = []
+    subscription_plan: str | None = None
+    subscription_status: str | None = None
+    entitled_features: list[str] = []
 
     if workspace_id is not None:
         row = db.execute(
-            select(WorkspaceMember, Role)
+            select(WorkspaceMember, Role, Workspace)
             .join(Role, Role.id == WorkspaceMember.role_id)
+            .join(Workspace, Workspace.id == WorkspaceMember.workspace_id)
             .where(
                 WorkspaceMember.workspace_id == workspace_id,
                 WorkspaceMember.user_id == user.id,
                 WorkspaceMember.deleted_at.is_(None),
                 WorkspaceMember.status == "active",
+                Workspace.deleted_at.is_(None),
             )
         ).first()
         if row is not None:
-            _member, role = row
+            _member, role, workspace = row
             role_name = role.name
             permissions = list(role.permissions or [])
+            entitlements = resolve_subscription_entitlements(
+                workspace.subscription_plan,
+                workspace.subscription_status,
+            )
+            subscription_plan = entitlements.plan
+            subscription_status = entitlements.status
+            entitled_features = list(entitlements.features)
 
     prefs: dict[str, Any] = dict(user.preferences) if isinstance(user.preferences, dict) else {}
     return IdentityMeResponse(
@@ -127,4 +161,157 @@ def build_identity_me_response(
         workspace_id=workspace_id,
         role=role_name,
         permissions=permissions,
+        subscription_plan=subscription_plan,
+        subscription_status=subscription_status,
+        entitled_features=entitled_features,
     )
+
+
+def build_account_data_export(db: Session, user: User) -> AccountDataExport:
+    """Build a portable JSON export of the user's account, workspaces, sessions, and invitations."""
+    now = datetime.now(UTC)
+    workspaces = list_user_workspaces(db, user.id)
+    sessions = db.scalars(
+        select(UserSession)
+        .where(UserSession.user_id == user.id)
+        .order_by(UserSession.created_at.desc())
+    ).all()
+    invitations = db.scalars(
+        select(WorkspaceInvitation)
+        .where(
+            WorkspaceInvitation.invited_by_user_id == user.id,
+            WorkspaceInvitation.deleted_at.is_(None),
+        )
+        .order_by(WorkspaceInvitation.created_at.desc())
+    ).all()
+
+    return AccountDataExport(
+        exported_at=now,
+        user={
+            "id": str(user.id),
+            "email": user.email,
+            "full_name": user.full_name,
+            "bio": user.bio or "",
+            "timezone": user.timezone or "UTC",
+            "preferences": dict(user.preferences) if isinstance(user.preferences, dict) else {},
+            "is_verified": user.is_verified,
+            "created_at": ensure_utc(user.created_at).isoformat(),
+        },
+        workspaces=[
+            {
+                "id": str(ws.id),
+                "name": ws.name,
+                "slug": ws.slug,
+                "role": ws.role,
+                "owned_by_user": ws.owner_id == user.id,
+                "subscription_plan": ws.subscription_plan,
+                "subscription_status": ws.subscription_status,
+            }
+            for ws in workspaces
+        ],
+        sessions=[
+            {
+                "id": str(sess.id),
+                "user_agent": sess.user_agent,
+                "ip_address": sess.ip_address,
+                "created_at": ensure_utc(sess.created_at).isoformat(),
+                "last_active_at": ensure_utc(sess.last_active_at).isoformat(),
+                "revoked_at": ensure_utc(sess.revoked_at).isoformat() if sess.revoked_at else None,
+            }
+            for sess in sessions
+        ],
+        invitations_sent=[
+            {
+                "id": str(inv.id),
+                "workspace_id": str(inv.workspace_id),
+                "email": inv.email,
+                "status": inv.status,
+                "created_at": ensure_utc(inv.created_at).isoformat(),
+            }
+            for inv in invitations
+        ],
+    )
+
+
+def delete_user_account_and_content(db: Session, user: User) -> tuple[int, int]:
+    """Remove user-owned workspaces/content, revoke sessions/tokens, and scrub/soft-delete user."""
+    now = datetime.now(UTC)
+
+    owned_workspaces = db.scalars(
+        select(Workspace).where(
+            Workspace.owner_id == user.id,
+            Workspace.deleted_at.is_(None),
+        )
+    ).all()
+    for ws in owned_workspaces:
+        ws.deleted_at = now
+        ws.is_active = False
+        ws_members = db.scalars(
+            select(WorkspaceMember).where(
+                WorkspaceMember.workspace_id == ws.id,
+                WorkspaceMember.deleted_at.is_(None),
+            )
+        ).all()
+        for member in ws_members:
+            member.deleted_at = now
+            member.status = "removed"
+        ws_invites = db.scalars(
+            select(WorkspaceInvitation).where(
+                WorkspaceInvitation.workspace_id == ws.id,
+                WorkspaceInvitation.deleted_at.is_(None),
+            )
+        ).all()
+        for inv in ws_invites:
+            inv.deleted_at = now
+            if inv.status == "pending":
+                inv.status = "revoked"
+
+    other_memberships = db.scalars(
+        select(WorkspaceMember).where(
+            WorkspaceMember.user_id == user.id,
+            WorkspaceMember.deleted_at.is_(None),
+        )
+    ).all()
+    for membership in other_memberships:
+        membership.deleted_at = now
+        membership.status = "removed"
+
+    sent_invites = db.scalars(
+        select(WorkspaceInvitation).where(
+            WorkspaceInvitation.invited_by_user_id == user.id,
+            WorkspaceInvitation.deleted_at.is_(None),
+        )
+    ).all()
+    for inv in sent_invites:
+        inv.deleted_at = now
+        if inv.status == "pending":
+            inv.status = "revoked"
+
+    active_sessions = db.scalars(
+        select(UserSession).where(
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+        )
+    ).all()
+    for sess in active_sessions:
+        sess.revoked_at = now
+
+    unused_tokens = db.scalars(
+        select(AuthToken).where(
+            AuthToken.user_id == user.id,
+            AuthToken.used_at.is_(None),
+        )
+    ).all()
+    for tok in unused_tokens:
+        tok.used_at = now
+
+    user.deleted_at = now
+    user.is_active = False
+    user.is_verified = False
+    user.full_name = "Deleted User"
+    user.bio = ""
+    user.preferences = {}
+    user.hashed_password = None
+    user.email = f"deleted-{user.id}@deleted.discoverx.ai"
+
+    return len(owned_workspaces), len(active_sessions)

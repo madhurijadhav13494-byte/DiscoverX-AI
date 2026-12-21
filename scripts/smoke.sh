@@ -16,7 +16,7 @@ echo "${ready_payload}" | grep -q '"minio":"ok"'
 
 echo "Checking API /system/status at ${API_URL}/system/status"
 curl -fsS "${API_URL}/system/status" | grep -q '"status":"ok"'
-curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0003_accounts_workspaces"'
+curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0004_subscriptions_deletion"'
 curl -fsS "${API_URL}/system/status" | grep -q '"migration_current":true'
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -155,7 +155,44 @@ if [[ "${cross_ws_code}" != "403" ]]; then
   exit 1
 fi
 
+echo "Checking Subscription-aware access at ${API_URL}"
+curl -fsS "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/subscription" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep -q '"plan":"free"'
+
+free_feature_code="$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${owner_jwt}" "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/features/video_studio")"
+if [[ "${free_feature_code}" != "403" ]]; then
+  echo "Expected HTTP 403 for video_studio on free plan, got ${free_feature_code}" >&2
+  exit 1
+fi
+
+curl -fsS -X PATCH "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/subscription" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "Content-Type: application/json" \
+  -d '{"plan":"pro","status":"active"}' | grep -q '"plan":"pro"'
+
+curl -fsS "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/features/video_studio" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep -q '"allowed":true'
+
+echo "Checking Data Export & Secure Account Deletion at ${API_URL}"
+curl -fsS "${API_URL}/api/v1/identity/me/export" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep -q "${OWNER_EMAIL}"
+
+del_req="$(curl -fsS -X POST "${API_URL}/api/v1/identity/me/delete-request" \
+  -H "Authorization: Bearer ${owner_jwt}")"
+del_token="$(printf '%s' "${del_req}" | python3 -c "import sys, json; print(json.load(sys.stdin)['confirmation_token'])")"
+
+curl -fsS -X POST "${API_URL}/api/v1/identity/me/delete-confirm" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "Content-Type: application/json" \
+  -d "{\"confirmation_token\":\"${del_token}\",\"confirmation_phrase\":\"DELETE\"}" | grep -q '"deleted":true'
+
+deleted_me_code="$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${owner_jwt}" "${API_URL}/api/v1/identity/me")"
+if [[ "${deleted_me_code}" != "401" ]]; then
+  echo "Expected HTTP 401 after account deletion, got ${deleted_me_code}" >&2
+  exit 1
+fi
+
 curl -fsS -X POST "${API_URL}/api/v1/auth/logout" \
-  -H "Authorization: Bearer ${owner_jwt}" | grep -q '"logged_out":true'
+  -H "Authorization: Bearer ${member_jwt}" | grep -q '"logged_out":true'
 
 echo "All smoke checks passed."
