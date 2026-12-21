@@ -511,6 +511,7 @@ def _attach_article_to_discovery_event(
                 )
             )
 
+    created_new = False
     if target_event is None:
         categories = classify_discovery(article.title, article.content_text)
         entities = extract_entities(article.title, article.content_text)
@@ -520,6 +521,7 @@ def _attach_article_to_discovery_event(
             title=article.title,
             summary=article.content_text[:600] if article.content_text else "",
             categories=categories,
+            primary_category=categories[0] if categories else "AI",
             entities=entities,
             earliest_published_at=article.published_at,
             latest_published_at=article.published_at,
@@ -529,6 +531,7 @@ def _attach_article_to_discovery_event(
         )
         db.add(target_event)
         db.flush()
+        created_new = True
 
     attribution = EventAttribution(
         workspace_id=article.workspace_id,
@@ -569,6 +572,49 @@ def _attach_article_to_discovery_event(
 
     db.add(target_event)
     db.flush()
+
+    from app.modules.discoveries.agent import run_discovery_agent_for_event
+    from app.modules.discoveries.models import DiscoveryEventHistory
+
+    now = datetime.now(UTC)
+    if created_new:
+        db.add(
+            DiscoveryEventHistory(
+                workspace_id=target_event.workspace_id,
+                discovery_event_id=target_event.id,
+                event_type="event_created",
+                actor="ingestion_pipeline",
+                summary=f"Created discovery event from {article.publisher or source.name}",
+                metadata_json={
+                    "source_id": str(source.id),
+                    "article_id": str(article.id),
+                    "source_url": article.canonical_url,
+                },
+                occurred_at=now,
+            )
+        )
+    else:
+        db.add(
+            DiscoveryEventHistory(
+                workspace_id=target_event.workspace_id,
+                discovery_event_id=target_event.id,
+                event_type="attribution_added",
+                actor="clustering_engine",
+                summary=(
+                    f"Clustered {attribution.match_type} attribution from "
+                    f"{article.publisher or source.name}"
+                ),
+                metadata_json={
+                    "source_id": str(source.id),
+                    "article_id": str(article.id),
+                    "match_type": attribution.match_type,
+                    "match_score": attribution.match_score,
+                },
+                occurred_at=now,
+            )
+        )
+
+    run_discovery_agent_for_event(db, event=target_event, record_history=True)
     return target_event
 
 

@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0006_event_clustering_health"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0007_discovery_agent_scoring"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -223,6 +223,28 @@ curl -fsS "${API_URL}/api/v1/sources/articles?source_id=${src_id}" \
 curl -fsS "${API_URL}/api/v1/sources/events" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" | grep 'AI Agents in 2026' >/dev/null
+
+echo "Checking Discovery Feed, Scoring, and Detail endpoints at ${API_URL}"
+disc_feed="$(curl -fsS "${API_URL}/api/v1/discoveries?limit=5" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}")"
+printf '%s\n' "${disc_feed}" | grep 'AI Agents in 2026' >/dev/null
+printf '%s\n' "${disc_feed}" | grep '"importance_score":' >/dev/null
+disc_id="$(printf '%s' "${disc_feed}" | python3 -c "import sys, json; print(json.load(sys.stdin)['items'][0]['id'])")"
+
+curl -fsS "${API_URL}/api/v1/discoveries/trending" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep "${disc_id}" >/dev/null
+
+curl -fsS "${API_URL}/api/v1/discoveries/important" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep "${disc_id}" >/dev/null
+
+disc_detail="$(curl -fsS "${API_URL}/api/v1/discoveries/${disc_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}")"
+printf '%s\n' "${disc_detail}" | grep '"event_history":' >/dev/null
+printf '%s\n' "${disc_detail}" | grep '"related_announcements":' >/dev/null
 
 curl -fsS "${API_URL}/api/v1/sources/${src_id}/health" \
   -H "Authorization: Bearer ${owner_jwt}" \

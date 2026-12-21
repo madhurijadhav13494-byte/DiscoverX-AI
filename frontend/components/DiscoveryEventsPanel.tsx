@@ -6,6 +6,21 @@ import { theme } from "@/styles/theme";
 
 const TOKEN_STORAGE_KEY = "discoverx_access_token";
 
+export const DISCOVERY_CATEGORIES = [
+  "AI",
+  "Machine Learning",
+  "Generative AI",
+  "Agentic AI",
+  "LLMs",
+  "Developer Tools",
+  "Open Source",
+  "Data Engineering",
+  "Cloud",
+  "Cybersecurity",
+  "Research",
+  "Technology Startups",
+] as const;
+
 export interface EventAttributionItem {
   id: string;
   article_id: string;
@@ -31,6 +46,72 @@ export interface DiscoveryEventItem {
   article_count: number;
   attributions: EventAttributionItem[];
 }
+
+export interface DiscoveryCardItem extends DiscoveryEventItem {
+  primary_category: string;
+  importance_score: number;
+  trending_score: number;
+  content_opportunity_score: number;
+  score_breakdown: Record<
+    string,
+    {
+      factors?: Record<string, number>;
+      total?: number;
+      explanation?: string;
+    }
+  >;
+  classified_at: string | null;
+  source_url: string | null;
+  publisher: string | null;
+  published_at: string | null;
+  source_identity: string | null;
+  verification_status: string | null;
+}
+
+export interface DiscoveryFeedResponse {
+  items: DiscoveryCardItem[];
+  next_cursor: string | null;
+  has_more: boolean;
+  total_count: number;
+}
+
+export interface DiscoveryEventHistoryItem {
+  id: string;
+  event_type: string;
+  actor: string;
+  summary: string;
+  metadata_json: Record<string, unknown>;
+  occurred_at: string;
+}
+
+export interface AgentRunItem {
+  id: string;
+  agent_name: string;
+  status: string;
+  model_name: string;
+  tools_used: string[];
+  steps_taken: number;
+  max_steps: number;
+  input_tokens: number;
+  output_tokens: number;
+  duration_ms: number;
+  estimated_cost_usd: number;
+}
+
+export interface DiscoveryDetailData {
+  discovery: DiscoveryCardItem;
+  related_announcements: DiscoveryCardItem[];
+  event_history: DiscoveryEventHistoryItem[];
+  latest_agent_run: AgentRunItem | null;
+}
+
+export interface FollowedTopicItem {
+  id: string;
+  topic: string;
+  created_at: string;
+}
+
+type SortMode = "latest" | "trending" | "important";
 
 export function DiscoveryEventsList({ events }: { events: DiscoveryEventItem[] }) {
   return (
@@ -97,45 +178,191 @@ export function DiscoveryEventsList({ events }: { events: DiscoveryEventItem[] }
 
 export function DiscoveryEventsPanel() {
   const [token, setToken] = useState<string | null>(null);
-  const [events, setEvents] = useState<DiscoveryEventItem[]>([]);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [items, setItems] = useState<DiscoveryCardItem[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
 
-  const loadEvents = useCallback(async (authToken: string) => {
-    setLoading(true);
+  const [sort, setSort] = useState<SortMode>("latest");
+  const [category, setCategory] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [minImportance, setMinImportance] = useState("");
+  const [followedOnly, setFollowedOnly] = useState(false);
+  const [topicInput, setTopicInput] = useState("");
+  const [followedTopics, setFollowedTopics] = useState<FollowedTopicItem[]>([]);
+
+  const [detail, setDetail] = useState<DiscoveryDetailData | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const buildFeedUrl = useCallback(
+    (cursorValue?: string | null) => {
+      const endpoint =
+        sort === "latest"
+          ? "/api/v1/discoveries/latest"
+          : sort === "trending"
+            ? "/api/v1/discoveries/trending"
+            : "/api/v1/discoveries/important";
+
+      const params = new URLSearchParams();
+      params.set("limit", "10");
+      if (cursorValue) params.set("cursor", cursorValue);
+      if (category) params.set("category", category);
+      if (sourceFilter.trim()) params.set("source", sourceFilter.trim());
+      if (dateFrom) params.set("date_from", new Date(dateFrom).toISOString());
+      if (dateTo) params.set("date_to", new Date(dateTo).toISOString());
+      if (minImportance) params.set("min_importance", minImportance);
+      if (followedOnly) params.set("followed_only", "true");
+      return `${endpoint}?${params.toString()}`;
+    },
+    [sort, category, sourceFilter, dateFrom, dateTo, minImportance, followedOnly]
+  );
+
+  const loadFeed = useCallback(
+    async (authToken: string, cursorValue?: string | null, append = false) => {
+      setLoading(true);
+      setErrorMessage(null);
+      try {
+        const res = await fetch(buildFeedUrl(cursorValue), {
+          headers: { Authorization: `Bearer ${authToken}` },
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          setErrorMessage("Failed to load discoveries feed");
+          return;
+        }
+        const data = (await res.json()) as DiscoveryFeedResponse;
+        setItems((prev) => (append ? [...prev, ...data.items] : data.items));
+        setNextCursor(data.next_cursor);
+        setHasMore(data.has_more);
+        setTotalCount(data.total_count);
+      } catch {
+        setErrorMessage("Backend API is unreachable");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [buildFeedUrl]
+  );
+
+  const loadFollowedTopics = useCallback(async (authToken: string) => {
+    try {
+      const res = await fetch("/api/v1/discoveries/topics/followed", {
+        headers: { Authorization: `Bearer ${authToken}` },
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as FollowedTopicItem[];
+        setFollowedTopics(data);
+      }
+    } catch {
+      // ignore non-critical topic fetch errors
+    }
+  }, []);
+
+  const openDetail = useCallback(async (authToken: string, discoveryId: string) => {
+    setDetailLoading(true);
     setErrorMessage(null);
     try {
-      const res = await fetch("/api/v1/sources/events", {
+      const res = await fetch(`/api/v1/discoveries/${discoveryId}`, {
         headers: { Authorization: `Bearer ${authToken}` },
         cache: "no-store",
       });
       if (!res.ok) {
-        setErrorMessage("Failed to load discovery events");
+        setErrorMessage("Failed to load discovery detail");
         return;
       }
-      const data = (await res.json()) as unknown;
-      if (Array.isArray(data)) {
-        setEvents(data as DiscoveryEventItem[]);
-      }
+      const data = (await res.json()) as DiscoveryDetailData;
+      setDetail(data);
     } catch {
       setErrorMessage("Backend API is unreachable");
     } finally {
-      setLoading(false);
+      setDetailLoading(false);
     }
   }, []);
+
+  const runAgentAnalyze = useCallback(
+    async (authToken: string, discoveryId: string) => {
+      setDetailLoading(true);
+      setErrorMessage(null);
+      try {
+        const res = await fetch(`/api/v1/discoveries/${discoveryId}/analyze`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!res.ok) {
+          setErrorMessage("Failed to run Discovery Agent");
+          return;
+        }
+        const data = (await res.json()) as DiscoveryDetailData;
+        setDetail(data);
+        void loadFeed(authToken);
+      } catch {
+        setErrorMessage("Backend API is unreachable");
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [loadFeed]
+  );
+
+  const handleFollowTopic = async () => {
+    if (!token || !topicInput.trim()) return;
+    const res = await fetch("/api/v1/discoveries/topics/followed", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ topic: topicInput.trim() }),
+    });
+    if (res.ok) {
+      setTopicInput("");
+      await loadFollowedTopics(token);
+      if (followedOnly) {
+        await loadFeed(token);
+      }
+    }
+  };
+
+  const handleUnfollowTopic = async (topic: string) => {
+    if (!token) return;
+    const res = await fetch(
+      `/api/v1/discoveries/topics/followed/${encodeURIComponent(topic)}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (res.ok) {
+      await loadFollowedTopics(token);
+      if (followedOnly) {
+        await loadFeed(token);
+      }
+    }
+  };
 
   useEffect(() => {
     const saved =
       typeof window !== "undefined" ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
     if (saved) {
       setToken(saved);
-      void loadEvents(saved);
+      void loadFollowedTopics(saved);
     }
-  }, [loadEvents]);
+  }, [loadFollowedTopics]);
+
+  useEffect(() => {
+    if (token) {
+      void loadFeed(token);
+    }
+  }, [token, loadFeed]);
 
   return (
     <div data-testid="discovery-events-panel" style={{ display: "grid", gap: "16px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
         <h2
           style={{
             margin: 0,
@@ -144,26 +371,50 @@ export function DiscoveryEventsPanel() {
             color: theme.colors.primary,
           }}
         >
-          Clustered Discovery Events
+          Discovery Feed &amp; Scoring
         </h2>
         {token && (
-          <button
-            type="button"
-            onClick={() => void loadEvents(token)}
-            disabled={loading}
-            style={{
-              padding: "6px 12px",
-              borderRadius: theme.radii.sm,
-              border: `1px solid ${theme.colors.border}`,
-              backgroundColor: theme.colors.surfaceMuted,
-              color: theme.colors.primary,
-              fontSize: "0.825rem",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            {loading ? "Refreshing..." : "Refresh events"}
-          </button>
+          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+            {(["latest", "trending", "important"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                data-testid={`discover-sort-${mode}`}
+                onClick={() => setSort(mode)}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: theme.radii.sm,
+                  border: `1px solid ${theme.colors.border}`,
+                  backgroundColor:
+                    sort === mode ? theme.colors.primary : theme.colors.surfaceMuted,
+                  color: sort === mode ? theme.colors.surface : theme.colors.primary,
+                  fontSize: "0.825rem",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  textTransform: "capitalize",
+                }}
+              >
+                {mode}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => void loadFeed(token)}
+              disabled={loading}
+              style={{
+                padding: "6px 12px",
+                borderRadius: theme.radii.sm,
+                border: `1px solid ${theme.colors.border}`,
+                backgroundColor: theme.colors.surfaceMuted,
+                color: theme.colors.primary,
+                fontSize: "0.825rem",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {loading ? "Refreshing..." : "Refresh"}
+            </button>
+          </div>
         )}
       </div>
 
@@ -186,11 +437,470 @@ export function DiscoveryEventsPanel() {
             <Link href="/settings" style={{ color: theme.colors.accent, fontWeight: 600 }}>
               Settings
             </Link>{" "}
-            to view clustered discovery events and source attributions.
+            to browse, filter, and inspect scored discovery events.
           </p>
         </div>
+      ) : detail ? (
+        <div
+          data-testid="discovery-detail-panel"
+          style={{
+            display: "grid",
+            gap: "16px",
+            padding: "16px",
+            borderRadius: theme.radii.md,
+            border: `1px solid ${theme.colors.border}`,
+            backgroundColor: theme.colors.surface,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              data-testid="close-discovery-detail"
+              onClick={() => setDetail(null)}
+              style={{
+                padding: "6px 12px",
+                borderRadius: theme.radii.sm,
+                border: `1px solid ${theme.colors.border}`,
+                backgroundColor: theme.colors.surfaceMuted,
+                color: theme.colors.primary,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Back to feed
+            </button>
+            <button
+              type="button"
+              data-testid="analyze-discovery-btn"
+              disabled={detailLoading}
+              onClick={() => void runAgentAnalyze(token, detail.discovery.id)}
+              style={{
+                padding: "6px 12px",
+                borderRadius: theme.radii.sm,
+                border: "none",
+                backgroundColor: theme.colors.primary,
+                color: theme.colors.surface,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {detailLoading ? "Running Agent..." : "Run Discovery Agent"}
+            </button>
+          </div>
+
+          <div>
+            <div style={{ fontSize: "0.8rem", fontWeight: 600, color: theme.colors.accent }}>
+              {detail.discovery.primary_category} · Categories: {detail.discovery.categories.join(", ")}
+            </div>
+            <h3 style={{ margin: "4px 0 8px", color: theme.colors.primary }}>
+              {detail.discovery.title}
+            </h3>
+            <p style={{ margin: 0, fontSize: "0.9rem", color: theme.colors.text }}>
+              {detail.discovery.summary}
+            </p>
+            {detail.discovery.entities.length > 0 && (
+              <div style={{ marginTop: "8px", fontSize: "0.82rem", color: theme.colors.textMuted }}>
+                Entities: {detail.discovery.entities.join(", ")}
+              </div>
+            )}
+          </div>
+
+          <div
+            data-testid="discovery-score-breakdowns"
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+              gap: "10px",
+            }}
+          >
+            {(
+              [
+                ["Importance", detail.discovery.importance_score, detail.discovery.score_breakdown?.importance],
+                ["Trending", detail.discovery.trending_score, detail.discovery.score_breakdown?.trending],
+                [
+                  "Content Opportunity",
+                  detail.discovery.content_opportunity_score,
+                  detail.discovery.score_breakdown?.content_opportunity,
+                ],
+              ] as const
+            ).map(([label, score, bd]) => (
+              <div
+                key={label}
+                style={{
+                  padding: "10px",
+                  borderRadius: theme.radii.sm,
+                  backgroundColor: theme.colors.surfaceMuted,
+                }}
+              >
+                <div style={{ fontSize: "0.8rem", fontWeight: 600, color: theme.colors.primary }}>
+                  {label}: {(score * 100).toFixed(0)}%
+                </div>
+                {bd?.explanation && (
+                  <div style={{ fontSize: "0.75rem", color: theme.colors.textMuted, marginTop: "4px" }}>
+                    {bd.explanation}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div data-testid="discovery-detail-sources" style={{ display: "grid", gap: "6px" }}>
+            <h4 style={{ margin: 0, fontSize: "0.95rem", color: theme.colors.primary }}>
+              Original Source Links ({detail.discovery.attributions.length})
+            </h4>
+            {detail.discovery.attributions.map((attr) => (
+              <div
+                key={attr.id}
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: theme.radii.sm,
+                  backgroundColor: theme.colors.surfaceMuted,
+                  fontSize: "0.82rem",
+                }}
+              >
+                <strong>{attr.publisher}</strong> ({attr.source_identity} ·{" "}
+                {attr.verification_status} · {attr.match_type}) —{" "}
+                <a
+                  href={attr.source_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: theme.colors.accent }}
+                >
+                  {attr.source_url}
+                </a>
+                {attr.published_at ? ` · Published: ${attr.published_at}` : ""}
+              </div>
+            ))}
+          </div>
+
+          <div data-testid="discovery-related-announcements" style={{ display: "grid", gap: "6px" }}>
+            <h4 style={{ margin: 0, fontSize: "0.95rem", color: theme.colors.primary }}>
+              Related Announcements ({detail.related_announcements.length})
+            </h4>
+            {detail.related_announcements.length === 0 ? (
+              <p style={{ margin: 0, fontSize: "0.82rem", color: theme.colors.textMuted }}>
+                No related announcements yet.
+              </p>
+            ) : (
+              detail.related_announcements.map((rel) => (
+                <button
+                  key={rel.id}
+                  type="button"
+                  onClick={() => void openDetail(token, rel.id)}
+                  style={{
+                    textAlign: "left",
+                    padding: "8px 10px",
+                    borderRadius: theme.radii.sm,
+                    border: `1px solid ${theme.colors.border}`,
+                    backgroundColor: theme.colors.surface,
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ fontWeight: 600, fontSize: "0.85rem", color: theme.colors.primary }}>
+                    {rel.title}
+                  </div>
+                  <div style={{ fontSize: "0.78rem", color: theme.colors.textMuted }}>
+                    {rel.primary_category} · Importance {(rel.importance_score * 100).toFixed(0)}%
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div data-testid="discovery-event-history" style={{ display: "grid", gap: "6px" }}>
+            <h4 style={{ margin: 0, fontSize: "0.95rem", color: theme.colors.primary }}>
+              Event History ({detail.event_history.length})
+            </h4>
+            {detail.event_history.map((h) => (
+              <div
+                key={h.id}
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: theme.radii.sm,
+                  backgroundColor: theme.colors.surfaceMuted,
+                  fontSize: "0.8rem",
+                }}
+              >
+                <strong>{h.event_type}</strong> by {h.actor} — {h.summary} ({h.occurred_at})
+              </div>
+            ))}
+          </div>
+
+          {detail.latest_agent_run && (
+            <div style={{ fontSize: "0.78rem", color: theme.colors.textMuted }}>
+              Agent Run: {detail.latest_agent_run.model_name} · {detail.latest_agent_run.steps_taken}/
+              {detail.latest_agent_run.max_steps} steps ·{" "}
+              {detail.latest_agent_run.input_tokens + detail.latest_agent_run.output_tokens} tokens · $
+              {detail.latest_agent_run.estimated_cost_usd.toFixed(6)}
+            </div>
+          )}
+        </div>
       ) : (
-        <DiscoveryEventsList events={events} />
+        <>
+          <div
+            data-testid="discover-filters"
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+              gap: "10px",
+              padding: "12px",
+              borderRadius: theme.radii.sm,
+              border: `1px solid ${theme.colors.border}`,
+              backgroundColor: theme.colors.surfaceMuted,
+            }}
+          >
+            <select
+              aria-label="Filter by category"
+              data-testid="filter-category"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              style={{ padding: "6px 8px", borderRadius: theme.radii.sm }}
+            >
+              <option value="">All categories</option>
+              {DISCOVERY_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="text"
+              aria-label="Filter by source"
+              data-testid="filter-source"
+              placeholder="Source or publisher..."
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              style={{ padding: "6px 8px", borderRadius: theme.radii.sm }}
+            />
+
+            <input
+              type="date"
+              aria-label="Date from"
+              data-testid="filter-date-from"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              style={{ padding: "6px 8px", borderRadius: theme.radii.sm }}
+            />
+
+            <input
+              type="date"
+              aria-label="Date to"
+              data-testid="filter-date-to"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              style={{ padding: "6px 8px", borderRadius: theme.radii.sm }}
+            />
+
+            <select
+              aria-label="Minimum importance"
+              data-testid="filter-importance"
+              value={minImportance}
+              onChange={(e) => setMinImportance(e.target.value)}
+              style={{ padding: "6px 8px", borderRadius: theme.radii.sm }}
+            >
+              <option value="">Any importance</option>
+              <option value="0.3">Importance &ge; 30%</option>
+              <option value="0.5">Importance &ge; 50%</option>
+              <option value="0.7">Importance &ge; 70%</option>
+              <option value="0.8">Importance &ge; 80%</option>
+            </select>
+
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "0.85rem",
+                color: theme.colors.text,
+              }}
+            >
+              <input
+                type="checkbox"
+                data-testid="filter-followed-only"
+                checked={followedOnly}
+                onChange={(e) => setFollowedOnly(e.target.checked)}
+              />
+              Followed topics only
+            </label>
+          </div>
+
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <input
+              type="text"
+              data-testid="follow-topic-input"
+              placeholder="Follow topic (e.g. Agentic AI, Kubernetes)"
+              value={topicInput}
+              onChange={(e) => setTopicInput(e.target.value)}
+              style={{ padding: "6px 8px", borderRadius: theme.radii.sm, minWidth: "240px" }}
+            />
+            <button
+              type="button"
+              data-testid="follow-topic-btn"
+              onClick={() => void handleFollowTopic()}
+              style={{
+                padding: "6px 12px",
+                borderRadius: theme.radii.sm,
+                border: `1px solid ${theme.colors.border}`,
+                backgroundColor: theme.colors.surface,
+                color: theme.colors.primary,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Follow Topic
+            </button>
+            {followedTopics.map((ft) => (
+              <button
+                key={ft.id}
+                type="button"
+                onClick={() => void handleUnfollowTopic(ft.topic)}
+                title="Click to unfollow"
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                  border: `1px solid ${theme.colors.border}`,
+                  backgroundColor: theme.colors.surfaceMuted,
+                  fontSize: "0.78rem",
+                  cursor: "pointer",
+                }}
+              >
+                {ft.topic} ×
+              </button>
+            ))}
+          </div>
+
+          <div style={{ fontSize: "0.82rem", color: theme.colors.textMuted }}>
+            Showing {items.length} of {totalCount} discoveries
+          </div>
+
+          <div style={{ display: "grid", gap: "10px" }} data-testid="discovery-feed-list">
+            {items.length === 0 ? (
+              <p style={{ margin: 0, fontSize: "0.875rem", color: theme.colors.textMuted }}>
+                No discoveries match the current filters.
+              </p>
+            ) : (
+              items.map((card) => (
+                <div
+                  key={card.id}
+                  data-testid={`discovery-card-${card.id}`}
+                  style={{
+                    padding: "14px",
+                    borderRadius: theme.radii.sm,
+                    border: `1px solid ${theme.colors.border}`,
+                    backgroundColor: theme.colors.surface,
+                    display: "grid",
+                    gap: "8px",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
+                    <div>
+                      <span
+                        style={{
+                          display: "inline-block",
+                          padding: "2px 8px",
+                          borderRadius: "999px",
+                          backgroundColor: theme.colors.surfaceMuted,
+                          fontSize: "0.75rem",
+                          fontWeight: 600,
+                          color: theme.colors.primary,
+                          marginBottom: "4px",
+                        }}
+                      >
+                        {card.primary_category}
+                      </span>
+                      <div style={{ fontWeight: 600, color: theme.colors.primary }}>
+                        {card.title}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`open-discovery-detail-${card.id}`}
+                      onClick={() => void openDetail(token, card.id)}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: theme.radii.sm,
+                        border: `1px solid ${theme.colors.border}`,
+                        backgroundColor: theme.colors.surfaceMuted,
+                        color: theme.colors.primary,
+                        fontSize: "0.8rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Inspect detail
+                    </button>
+                  </div>
+
+                  {card.summary && (
+                    <p style={{ margin: 0, fontSize: "0.85rem", color: theme.colors.text }}>
+                      {card.summary}
+                    </p>
+                  )}
+
+                  <div style={{ fontSize: "0.8rem", color: theme.colors.textMuted }}>
+                    Importance: {(card.importance_score * 100).toFixed(0)}% · Trending:{" "}
+                    {(card.trending_score * 100).toFixed(0)}% · Opportunity:{" "}
+                    {(card.content_opportunity_score * 100).toFixed(0)}%
+                    {card.entities.length > 0 ? ` · Entities: ${card.entities.join(", ")}` : ""}
+                  </div>
+
+                  <div
+                    data-testid={`discovery-card-attribution-${card.id}`}
+                    style={{
+                      fontSize: "0.8rem",
+                      color: theme.colors.text,
+                      padding: "6px 8px",
+                      borderRadius: theme.radii.sm,
+                      backgroundColor: theme.colors.surfaceMuted,
+                    }}
+                  >
+                    <strong>{card.publisher || "Unknown publisher"}</strong> (
+                    {card.source_identity || "source"} ·{" "}
+                    {card.verification_status || "unverified"}) ·{" "}
+                    {card.source_url ? (
+                      <a
+                        href={card.source_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ color: theme.colors.accent }}
+                      >
+                        {card.source_url}
+                      </a>
+                    ) : (
+                      "No URL"
+                    )}
+                    {card.published_at
+                      ? ` · Published: ${card.published_at}`
+                      : " · Publication date: Not provided by source"}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {hasMore && nextCursor && (
+            <div>
+              <button
+                type="button"
+                data-testid="discover-load-more"
+                disabled={loading}
+                onClick={() => void loadFeed(token, nextCursor, true)}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: theme.radii.sm,
+                  border: `1px solid ${theme.colors.border}`,
+                  backgroundColor: theme.colors.surface,
+                  color: theme.colors.primary,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {loading ? "Loading..." : "Load more"}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

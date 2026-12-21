@@ -282,6 +282,16 @@ class DiscoveryEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     source_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     article_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    primary_category: Mapped[str] = mapped_column(
+        String(100), nullable=False, default="AI", index=True
+    )
+    importance_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, index=True)
+    trending_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, index=True)
+    content_opportunity_score: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0, index=True
+    )
+    score_breakdown: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    classified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     embedding: Mapped[list[float] | None] = mapped_column(
         EmbeddingVector(EMBEDDING_DIMENSIONS),
         nullable=True,
