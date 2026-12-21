@@ -37,4 +37,17 @@ for mod in "${MODULES[@]}"; do
   fi
 done
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PRE_COMMIT_CONFIG="${REPO_ROOT}/.pre-commit-config.yaml"
+
+echo "Checking pre-commit configuration at ${PRE_COMMIT_CONFIG}"
+if [[ ! -s "${PRE_COMMIT_CONFIG}" ]]; then
+  echo "Missing or empty .pre-commit-config.yaml at ${PRE_COMMIT_CONFIG}" >&2
+  exit 1
+fi
+grep -q "gitleaks" "${PRE_COMMIT_CONFIG}"
+grep -q "ruff" "${PRE_COMMIT_CONFIG}"
+grep -q "black" "${PRE_COMMIT_CONFIG}"
+
 echo "All smoke checks passed."
