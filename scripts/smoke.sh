@@ -10,8 +10,15 @@ curl -fsS "${API_URL}/health" | grep -q '"status":"ok"'
 echo "Checking API /ready at ${API_URL}/ready"
 curl -fsS "${API_URL}/ready" | grep -q '"status":"ready"'
 
+echo "Checking API /system/status at ${API_URL}/system/status"
+curl -fsS "${API_URL}/system/status" | grep -q '"status":"ok"'
+curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0001_baseline"'
+
 echo "Checking Frontend /api/health at ${FRONTEND_URL}/api/health"
 curl -fsS "${FRONTEND_URL}/api/health" | grep -q '"status":"ok"'
+
+echo "Checking Frontend /api/system-status at ${FRONTEND_URL}/api/system-status"
+curl -fsS "${FRONTEND_URL}/api/system-status" | grep -q '"status":"ok"'
 
 MODULES=(
   "overview"

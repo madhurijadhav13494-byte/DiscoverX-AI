@@ -1,11 +1,13 @@
+import type { ReactNode } from "react";
 import { getModuleBySlug } from "@/lib/modules";
 import { theme } from "@/styles/theme";
 
 interface ModulePageProps {
   slug: string;
+  children?: ReactNode;
 }
 
-export function ModulePage({ slug }: ModulePageProps) {
+export function ModulePage({ slug, children }: ModulePageProps) {
   const mod = getModuleBySlug(slug);
   const title = mod?.label ?? slug;
   const description = mod?.description ?? "Module workspace";
@@ -79,9 +81,13 @@ export function ModulePage({ slug }: ModulePageProps) {
             minHeight: "220px",
           }}
         >
-          <p style={{ margin: 0, color: theme.colors.textMuted, fontSize: "0.95rem" }}>
-            {title} workspace is ready.
-          </p>
+          {children ? (
+            children
+          ) : (
+            <p style={{ margin: 0, color: theme.colors.textMuted, fontSize: "0.95rem" }}>
+              {title} workspace is ready.
+            </p>
+          )}
         </div>
 
         <aside

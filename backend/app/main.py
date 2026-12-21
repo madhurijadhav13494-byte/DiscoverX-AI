@@ -1,3 +1,4 @@
+import urllib.request
 from typing import Any
 
 import psycopg
@@ -6,6 +7,7 @@ from fastapi import FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import Settings, get_settings
+from app.db.session import get_alembic_status
 
 
 def check_postgres(database_url: str) -> bool:
@@ -25,6 +27,17 @@ def check_redis(redis_url: str) -> bool:
     try:
         client = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
         return bool(client.ping())
+    except Exception:
+        return False
+
+
+def check_minio(endpoint: str, secure: bool = False) -> bool:
+    """Verify MinIO object storage liveness with a short timeout."""
+    scheme = "https" if secure else "http"
+    url = f"{scheme}://{endpoint}/minio/health/live"
+    try:
+        with urllib.request.urlopen(url, timeout=2) as resp:  # noqa: S310
+            return 200 <= resp.status < 300
     except Exception:
         return False
 
@@ -70,6 +83,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "postgres": "ok" if pg_ok else "unavailable",
                 "redis": "ok" if redis_ok else "unavailable",
             },
+        }
+
+    @application.get("/system/status", tags=["system"])
+    def system_status(response: Response) -> dict[str, Any]:
+        pg_ok = check_postgres(cfg.database_url)
+        redis_ok = check_redis(cfg.redis_url)
+        minio_ok = check_minio(cfg.minio_endpoint, cfg.minio_secure)
+        alembic_info = (
+            get_alembic_status(cfg.database_url)
+            if pg_ok
+            else {
+                "alembic_revision": None,
+                "alembic_head": None,
+                "migration_current": False,
+            }
+        )
+        all_ok = pg_ok and redis_ok and minio_ok
+
+        if not all_ok:
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+        return {
+            "status": "ok" if all_ok else "degraded",
+            "service": cfg.app_name,
+            "environment": cfg.environment,
+            "checks": {
+                "postgres": "ok" if pg_ok else "unavailable",
+                "redis": "ok" if redis_ok else "unavailable",
+                "minio": "ok" if minio_ok else "unavailable",
+            },
+            "database": alembic_info,
         }
 
     return application
