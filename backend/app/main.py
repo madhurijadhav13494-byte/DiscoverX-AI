@@ -7,7 +7,12 @@ from fastapi import FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import Settings, get_settings
+from app.core.errors import CorrelationIdMiddleware, register_exception_handlers
+from app.core.logging import RequestLoggingMiddleware, configure_logging
+from app.core.telemetry import configure_telemetry
 from app.db.session import get_alembic_status
+from app.modules.identity.router import router as identity_router
+from app.modules.identity.tenant import TenantContextMiddleware
 
 
 def check_postgres(database_url: str) -> bool:
@@ -45,12 +50,15 @@ def check_minio(endpoint: str, secure: bool = False) -> bool:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application."""
     cfg = settings or get_settings()
+    configure_logging(level=cfg.log_level, json_format=cfg.log_json)
 
     application = FastAPI(
         title=cfg.app_name,
         version="0.1.0",
         debug=cfg.debug,
     )
+
+    register_exception_handlers(application)
 
     application.add_middleware(
         CORSMiddleware,
@@ -59,6 +67,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    application.add_middleware(TenantContextMiddleware, settings=cfg)
+    application.add_middleware(RequestLoggingMiddleware)
+    configure_telemetry(application, cfg)
+    application.add_middleware(CorrelationIdMiddleware)
+
+    application.include_router(identity_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

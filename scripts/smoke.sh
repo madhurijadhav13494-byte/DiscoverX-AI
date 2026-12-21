@@ -12,7 +12,19 @@ curl -fsS "${API_URL}/ready" | grep -q '"status":"ready"'
 
 echo "Checking API /system/status at ${API_URL}/system/status"
 curl -fsS "${API_URL}/system/status" | grep -q '"status":"ok"'
-curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0001_baseline"'
+curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0002_identity_tables"'
+curl -fsS "${API_URL}/system/status" | grep -q '"migration_current":true'
+
+echo "Checking API /metrics and correlation ID headers"
+curl -fsS "${API_URL}/metrics" | grep -q 'http_requests_total'
+curl -fsS -D - -o /dev/null -H "X-Correlation-ID: smoke-corr-001" "${API_URL}/health" | grep -qi 'X-Correlation-ID: smoke-corr-001'
+
+echo "Checking protected identity endpoint rejects unauthenticated requests with structured error"
+unauth_code="$(curl -sS -o /dev/null -w "%{http_code}" "${API_URL}/api/v1/identity/me")"
+if [[ "${unauth_code}" != "401" ]]; then
+  echo "Expected HTTP 401 for unauthenticated /api/v1/identity/me, got ${unauth_code}" >&2
+  exit 1
+fi
 
 echo "Checking Frontend /api/health at ${FRONTEND_URL}/api/health"
 curl -fsS "${FRONTEND_URL}/api/health" | grep -q '"status":"ok"'
