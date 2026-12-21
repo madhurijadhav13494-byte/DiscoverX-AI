@@ -1,0 +1,59 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded and validated from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_name: str = Field(default="DiscoverX AI", min_length=1)
+    environment: Literal["development", "staging", "production", "test"] = "development"
+    debug: bool = False
+    api_host: str = "0.0.0.0"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+
+    database_url: str = Field(
+        default="postgresql://discoverx:discoverx@postgres:5432/discoverx",
+        min_length=1,
+    )
+    redis_url: str = Field(
+        default="redis://redis:6379/0",
+        min_length=1,
+    )
+
+    minio_endpoint: str = Field(default="minio:9000", min_length=1)
+    minio_access_key: str = Field(default="minioadmin", min_length=1)
+    minio_secret_key: str = Field(default="minioadmin", min_length=1)
+    minio_secure: bool = False
+    minio_bucket: str = Field(default="discoverx-media", min_length=1)
+
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        if not value.startswith(("postgresql://", "postgresql+psycopg://", "postgres://")):
+            raise ValueError("database_url must be a PostgreSQL connection URI")
+        return value
+
+    @field_validator("redis_url")
+    @classmethod
+    def validate_redis_url(cls, value: str) -> str:
+        if not value.startswith(("redis://", "rediss://")):
+            raise ValueError("redis_url must start with redis:// or rediss://")
+        return value
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
