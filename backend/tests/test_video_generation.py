@@ -289,3 +289,174 @@ def test_generative_ai_provider_when_enabled(
         assert vid_resp.status_code == 202
         assert vid_resp.json()["render_provider"] == "generative_ai"
         assert vid_resp.json()["model_name"] == "custom-gen-video-v2"
+
+
+def test_video_studio_edit_scenes_assets_audio_subtitles_branding_and_export(
+    app_instance,
+    owner_auth_headers,
+):
+    """Story 7.1 & 7.2: Edit scenes, assets, audio, subtitles, branding, ratio, and export."""
+    with TestClient(app_instance) as client:
+        proj_resp = client.post(
+            "/api/v1/content/projects",
+            headers=owner_auth_headers,
+            json={"title": "Studio Edit Project", "topic": "Video Editing Studio"},
+        )
+        assert proj_resp.status_code == 201
+        scr_resp = client.post(
+            f"/api/v1/content/projects/{proj_resp.json()['id']}/scripts",
+            headers=owner_auth_headers,
+            json={},
+        )
+        assert scr_resp.status_code == 201
+
+        vid_resp = client.post(
+            "/api/v1/videos/generate",
+            headers=owner_auth_headers,
+            json={"script_id": scr_resp.json()["id"], "aspect_ratios": ["16:9"]},
+        )
+        assert vid_resp.status_code == 202
+        job_id = vid_resp.json()["id"]
+
+        # Fetch licensed catalog
+        cat_resp = client.get("/api/v1/videos/catalog", headers=owner_auth_headers)
+        assert cat_resp.status_code == 200
+        catalog = cat_resp.json()
+        assert len(catalog) >= 2
+
+        replacement_asset = catalog[1]
+        patch_resp = client.patch(
+            f"/api/v1/videos/{job_id}",
+            headers=owner_auth_headers,
+            json={
+                "title": "Edited Studio Video",
+                "aspect_ratios": ["9:16", "1:1"],
+                "branding": {
+                    "brand_name": "Creator Brand Pro",
+                    "primary_color": "#0EA5E9",
+                    "watermark_text": "CreatorPro",
+                    "include_subtitles": True,
+                    "include_background_audio": True,
+                    "background_audio_track": "uplifting-corporate-cc0",
+                    "background_audio_volume": 45,
+                    "voice_profile": "neural-en-warm",
+                    "voiceover_volume": 90,
+                    "voiceover_speed": 1.25,
+                },
+                "scenes": [
+                    {
+                        "scene_number": 1,
+                        "title": "Edited Hook Scene",
+                        "narration": "Updated narration for scene one.",
+                        "visual_instructions": "Show updated diagram",
+                        "duration_seconds": 25,
+                        "transition": "dissolve",
+                        "asset_override": {
+                            "scene_number": 1,
+                            "title": replacement_asset["title"],
+                            "media_url": replacement_asset["media_url"],
+                            "asset_type": replacement_asset["asset_type"],
+                            "source_provider": replacement_asset["source_provider"],
+                            "license_type": replacement_asset["license_type"],
+                            "is_licensed": True,
+                            "copyright_cleared": True,
+                            "approved_for_use": True,
+                        },
+                    }
+                ],
+                "subtitles_vtt": "WEBVTT\n\n00:00:00.000 --> 00:00:25.000\nCustom edited subtitle",
+            },
+        )
+        assert patch_resp.status_code == 200, patch_resp.text
+        updated = patch_resp.json()
+        assert updated["title"] == "Edited Studio Video"
+        assert updated["aspect_ratios"] == ["9:16", "1:1"]
+        assert updated["branding_config"]["brand_name"] == "Creator Brand Pro"
+        assert updated["branding_config"]["primary_color"] == "#0EA5E9"
+        assert updated["voiceover_metadata"]["voice_profile"] == "neural-en-warm"
+        assert updated["voiceover_metadata"]["voiceover_volume"] == 90
+        assert updated["voiceover_metadata"]["voiceover_speed"] == 1.25
+        assert updated["voiceover_metadata"]["background_audio_track"] == "uplifting-corporate-cc0"
+        assert "Custom edited subtitle" in updated["subtitles_vtt"]
+        assert updated["scene_plan"][0]["title"] == "Edited Hook Scene"
+        assert updated["scene_plan"][0]["duration_seconds"] == 25
+        assert updated["scene_plan"][0]["asset_title"] == replacement_asset["title"]
+        assert updated["scene_plan"][0]["asset_media_url"] == replacement_asset["media_url"]
+        assert updated["validation_status"] == "passed"
+
+        # Verify persistence via GET status & preview
+        status_resp = client.get(f"/api/v1/videos/{job_id}/status", headers=owner_auth_headers)
+        assert status_resp.status_code == 200
+        assert status_resp.json()["title"] == "Edited Studio Video"
+
+        preview_resp = client.get(f"/api/v1/videos/{job_id}/preview", headers=owner_auth_headers)
+        assert preview_resp.status_code == 200
+        assert "9:16" in preview_resp.json()["stream_urls"]
+        assert "Custom edited subtitle" in preview_resp.json()["subtitles_vtt"]
+
+        # Export and download 9:16 MP4
+        export_resp = client.post(
+            f"/api/v1/videos/{job_id}/export",
+            headers=owner_auth_headers,
+            json={"aspect_ratio": "9:16"},
+        )
+        assert export_resp.status_code == 200
+        assert export_resp.json()["aspect_ratio"] == "9:16"
+
+        dl_resp = client.get(
+            f"/api/v1/videos/{job_id}/download?aspect_ratio=9:16",
+            headers=owner_auth_headers,
+        )
+        assert dl_resp.status_code == 200
+        assert dl_resp.headers["content-type"] == "video/mp4"
+        assert b"ftyp" in dl_resp.content
+        assert b"Creator Brand Pro" in dl_resp.content
+
+
+def test_video_studio_rejects_unlicensed_replacement_asset(
+    app_instance,
+    owner_auth_headers,
+):
+    """Replacing a scene image with an unlicensed asset is rejected with 422."""
+    with TestClient(app_instance) as client:
+        proj_resp = client.post(
+            "/api/v1/content/projects",
+            headers=owner_auth_headers,
+            json={"title": "License Guard Project", "topic": "License Guard"},
+        )
+        scr_resp = client.post(
+            f"/api/v1/content/projects/{proj_resp.json()['id']}/scripts",
+            headers=owner_auth_headers,
+            json={},
+        )
+        vid_resp = client.post(
+            "/api/v1/videos/generate",
+            headers=owner_auth_headers,
+            json={"script_id": scr_resp.json()["id"], "aspect_ratios": ["16:9"]},
+        )
+        job_id = vid_resp.json()["id"]
+
+        bad_patch = client.patch(
+            f"/api/v1/videos/{job_id}",
+            headers=owner_auth_headers,
+            json={
+                "scenes": [
+                    {
+                        "scene_number": 1,
+                        "asset_override": {
+                            "scene_number": 1,
+                            "title": "Unlicensed Image",
+                            "media_url": "https://example.com/unlicensed.jpg",
+                            "asset_type": "licensed_stock_image",
+                            "source_provider": "unknown",
+                            "license_type": "All-Rights-Reserved",
+                            "is_licensed": False,
+                            "copyright_cleared": False,
+                            "approved_for_use": False,
+                        },
+                    }
+                ]
+            },
+        )
+        assert bad_patch.status_code == 422
+        assert bad_patch.json()["error"]["code"] == "UNLICENSED_MEDIA_REJECTED"

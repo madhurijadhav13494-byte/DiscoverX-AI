@@ -387,6 +387,18 @@ if [[ "${video_status}" != "completed" ]]; then
   exit 1
 fi
 
+curl -fsS "${API_URL}/api/v1/videos/catalog" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"unsplash-arch-002"' >/dev/null
+
+studio_patch="$(curl -fsS -X PATCH "${API_URL}/api/v1/videos/${video_job_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Smoke Edited Video","aspect_ratios":["9:16"],"branding":{"brand_name":"SmokeBrand","primary_color":"#0EA5E9","watermark_text":"SmokeWM","voice_profile":"neural-en-warm","voiceover_volume":90,"include_subtitles":true,"include_background_audio":true,"background_audio_track":"uplifting-corporate-cc0","background_audio_volume":40},"scenes":[{"scene_number":1,"title":"Smoke Edited Scene","narration":"Smoke edited narration"}],"subtitles_vtt":"WEBVTT\n\n00:00:00.000 --> 00:00:15.000\nSmoke edited subtitle"}')"
+printf '%s\n' "${studio_patch}" | grep '"Smoke Edited Video"' >/dev/null
+printf '%s\n' "${studio_patch}" | grep '"Smoke Edited Scene"' >/dev/null
+
 curl -fsS "${API_URL}/api/v1/videos/${video_job_id}/preview" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" | grep '"stream_urls":' >/dev/null
@@ -395,8 +407,12 @@ export_payload="$(curl -fsS -X POST "${API_URL}/api/v1/videos/${video_job_id}/ex
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" \
   -H "Content-Type: application/json" \
-  -d '{"aspect_ratio":"16:9"}')"
+  -d '{"aspect_ratio":"9:16"}')"
 printf '%s\n' "${export_payload}" | grep '"content_type":"video/mp4"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/videos/${video_job_id}/download?aspect_ratio=9:16" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep 'ftyp' >/dev/null
 
 curl -fsS "${API_URL}/api/v1/videos" \
   -H "Authorization: Bearer ${owner_jwt}" \

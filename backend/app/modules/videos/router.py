@@ -12,11 +12,13 @@ from app.modules.identity.dependencies import get_workspace_context
 from app.modules.identity.schemas import AuthContext
 from app.modules.videos.schemas import (
     AspectRatioType,
+    VideoCatalogAssetItem,
     VideoExportRequest,
     VideoExportResponse,
     VideoGenerateRequest,
     VideoJobResponse,
     VideoPreviewResponse,
+    VideoStudioUpdateRequest,
 )
 from app.modules.videos.service import (
     cancel_video_job,
@@ -25,9 +27,11 @@ from app.modules.videos.service import (
     export_video_mp4,
     get_video_job_status,
     get_video_preview,
+    list_licensed_asset_catalog,
     list_video_jobs,
     read_video_mp4_bytes,
     rerun_video_job,
+    update_video_studio_project,
 )
 
 router = APIRouter(prefix="/api/v1/videos", tags=["videos"])
@@ -76,6 +80,15 @@ def list_video_jobs_endpoint(
     return list_video_jobs(db, workspace_id=context.workspace_id, limit=limit)
 
 
+@router.get("/catalog", response_model=list[VideoCatalogAssetItem])
+def list_video_catalog_endpoint(
+    context: Annotated[AuthContext, Depends(get_workspace_context)],
+) -> list[VideoCatalogAssetItem]:
+    """Return licensed stock and approved generated media assets for the Video Studio."""
+    _ = context
+    return list_licensed_asset_catalog()
+
+
 @router.get("/{job_id}/status", response_model=VideoJobResponse)
 def get_video_job_status_endpoint(
     job_id: uuid.UUID,
@@ -87,6 +100,24 @@ def get_video_job_status_endpoint(
         db,
         workspace_id=context.workspace_id,
         job_id=job_id,
+    )
+
+
+@router.patch("/{job_id}", response_model=VideoJobResponse)
+def update_video_studio_endpoint(
+    job_id: uuid.UUID,
+    payload: VideoStudioUpdateRequest,
+    context: Annotated[AuthContext, Depends(get_workspace_context)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> VideoJobResponse:
+    """Persist Video Editing Studio changes and re-render MP4 outputs."""
+    return update_video_studio_project(
+        db,
+        workspace_id=context.workspace_id,
+        job_id=job_id,
+        payload=payload,
+        settings=settings,
     )
 
 

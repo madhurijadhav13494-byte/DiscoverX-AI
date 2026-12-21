@@ -20,6 +20,8 @@ from app.db.session import get_session_factory
 from app.modules.content.models import Script
 from app.modules.videos.models import VideoAsset, VideoJob
 from app.modules.videos.renderer import (
+    LICENSED_STOCK_CATALOG,
+    _select_licensed_asset,
     build_mp4_bytes,
     plan_scenes_and_assets,
     synthesize_voiceover_and_subtitles,
@@ -28,12 +30,14 @@ from app.modules.videos.renderer import (
 from app.modules.videos.schemas import (
     AspectRatioType,
     VideoAssetResponse,
+    VideoCatalogAssetItem,
     VideoExportResponse,
     VideoGenerateRequest,
     VideoJobResponse,
     VideoPreviewResponse,
     VideoRenderOutputItem,
     VideoScenePlanItem,
+    VideoStudioUpdateRequest,
     VideoValidationCheckItem,
 )
 
@@ -226,7 +230,71 @@ def enqueue_video_job(
             )
         )
     db.commit()
-    return _get_job_for_workspace(db, workspace_id=workspace_id, job_id=job.id)
+    return _to_job_response(_get_job_for_workspace(db, workspace_id=workspace_id, job_id=job.id))
+
+
+def _render_and_validate_job_outputs(
+    job: VideoJob,
+    *,
+    cfg: Settings,
+) -> tuple[bool, list[dict[str, Any]], str | None, list[dict[str, Any]]]:
+    """Render MP4 outputs for all configured aspect ratios and validate them."""
+    branding = dict(job.branding_config or {})
+    scene_plan = list(job.scene_plan or [])
+    voiceover_meta = dict(job.voiceover_metadata or {})
+    vtt_for_render = job.subtitles_vtt or ""
+
+    outputs_meta: list[dict[str, Any]] = []
+    outputs_with_bytes: list[tuple[dict[str, Any], bytes]] = []
+
+    for ratio in job.aspect_ratios or ["16:9"]:
+        mp4_bytes, width, height = build_mp4_bytes(
+            job_id=str(job.id),
+            aspect_ratio=ratio,
+            render_provider=job.render_provider,
+            duration_seconds=job.total_duration_seconds,
+            scene_plan=scene_plan,
+            branding=branding,
+            voiceover_metadata=voiceover_meta,
+            subtitles_vtt=vtt_for_render,
+        )
+        ratio_slug = ratio.replace(":", "x")
+        storage_key = f"videos/{job.workspace_id}/{job.id}/{ratio_slug}.mp4"
+        filename = f"discoverx-{str(job.id)[:8]}-{ratio_slug}.mp4"
+        sha256 = hashlib.sha256(mp4_bytes).hexdigest()
+        meta = {
+            "aspect_ratio": ratio,
+            "width": width,
+            "height": height,
+            "storage_key": storage_key,
+            "filename": filename,
+            "size_bytes": len(mp4_bytes),
+            "sha256": sha256,
+            "duration_seconds": job.total_duration_seconds,
+            "codec": "h264/aac",
+            "content_type": "video/mp4",
+        }
+        _store_mp4_object(storage_key, mp4_bytes, cfg)
+        outputs_meta.append(meta)
+        outputs_with_bytes.append((meta, mp4_bytes))
+
+    assets_dicts = [
+        {
+            "is_licensed": a.is_licensed,
+            "copyright_cleared": a.copyright_cleared,
+            "approved_for_use": a.approved_for_use,
+        }
+        for a in job.assets
+    ]
+    passed, checks, err_msg = validate_rendered_outputs(
+        outputs_with_bytes=outputs_with_bytes,
+        assets=assets_dicts,
+        voiceover_metadata=voiceover_meta,
+        subtitles_vtt=job.subtitles_vtt,
+        include_subtitles=bool(branding.get("include_subtitles", True)),
+        simulate_validation_failure=job.simulate_validation_failure,
+    )
+    return passed, checks, err_msg, outputs_meta
 
 
 def execute_video_job(
@@ -272,59 +340,10 @@ def execute_video_job(
     job.subtitles_srt = srt_text if branding.get("include_subtitles", True) else None
     job.subtitles_vtt = vtt_text if branding.get("include_subtitles", True) else None
 
-    outputs_meta: list[dict[str, Any]] = []
-    outputs_with_bytes: list[tuple[dict[str, Any], bytes]] = []
-
-    for ratio in job.aspect_ratios or ["16:9"]:
-        mp4_bytes, width, height = build_mp4_bytes(
-            job_id=str(job.id),
-            aspect_ratio=ratio,
-            render_provider=job.render_provider,
-            duration_seconds=job.total_duration_seconds,
-            scene_plan=scene_plan,
-            branding=branding,
-            voiceover_metadata=voiceover_meta,
-            subtitles_vtt=vtt_text,
-        )
-        ratio_slug = ratio.replace(":", "x")
-        storage_key = f"videos/{job.workspace_id}/{job.id}/{ratio_slug}.mp4"
-        filename = f"discoverx-{str(job.id)[:8]}-{ratio_slug}.mp4"
-        sha256 = hashlib.sha256(mp4_bytes).hexdigest()
-        meta = {
-            "aspect_ratio": ratio,
-            "width": width,
-            "height": height,
-            "storage_key": storage_key,
-            "filename": filename,
-            "size_bytes": len(mp4_bytes),
-            "sha256": sha256,
-            "duration_seconds": job.total_duration_seconds,
-            "codec": "h264/aac",
-            "content_type": "video/mp4",
-        }
-        _store_mp4_object(storage_key, mp4_bytes, cfg)
-        outputs_meta.append(meta)
-        outputs_with_bytes.append((meta, mp4_bytes))
-
     job.status = "validating"
     db.commit()
 
-    assets_dicts = [
-        {
-            "is_licensed": a.is_licensed,
-            "copyright_cleared": a.copyright_cleared,
-            "approved_for_use": a.approved_for_use,
-        }
-        for a in job.assets
-    ]
-    passed, checks, err_msg = validate_rendered_outputs(
-        outputs_with_bytes=outputs_with_bytes,
-        assets=assets_dicts,
-        voiceover_metadata=voiceover_meta,
-        subtitles_vtt=job.subtitles_vtt,
-        include_subtitles=bool(branding.get("include_subtitles", True)),
-        simulate_validation_failure=job.simulate_validation_failure,
-    )
+    passed, checks, err_msg, outputs_meta = _render_and_validate_job_outputs(job, cfg=cfg)
 
     job.render_outputs = outputs_meta
     job.validation_checks = checks
@@ -524,3 +543,161 @@ def read_video_mp4_bytes(
         raise NotFoundError(f"Rendered output for aspect ratio '{aspect_ratio}' not found")
     data = _load_mp4_object(matched["storage_key"], cfg)
     return data, matched["filename"]
+
+
+def list_licensed_asset_catalog() -> list[VideoCatalogAssetItem]:
+    """Return the built-in licensed stock and approved generated media catalog."""
+    return [
+        VideoCatalogAssetItem(
+            external_asset_id=item["external_asset_id"],
+            asset_type=item["asset_type"],
+            source_provider=item["source_provider"],
+            title=item["title"],
+            media_url=item["media_url"],
+            license_type=item["license_type"],
+            license_url=item.get("license_url"),
+            attribution=item.get("attribution"),
+        )
+        for item in LICENSED_STOCK_CATALOG
+    ]
+
+
+def update_video_studio_project(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    job_id: uuid.UUID,
+    payload: VideoStudioUpdateRequest,
+    settings: Settings | None = None,
+) -> VideoJobResponse:
+    """Persist Video Editing Studio changes (scenes, assets, audio, subtitles, branding, ratios)."""
+    cfg = settings or get_settings()
+    job = _get_job_for_workspace(db, workspace_id=workspace_id, job_id=job_id)
+    if job.status != "completed":
+        raise ConflictError(
+            "Video studio editing is only available for completed jobs "
+            f"(current status: {job.status})"
+        )
+
+    if payload.title is not None:
+        job.title = payload.title
+
+    if payload.aspect_ratios is not None:
+        job.aspect_ratios = list(dict.fromkeys(payload.aspect_ratios))
+
+    branding = dict(job.branding_config or {})
+    if payload.branding is not None:
+        branding.update(payload.branding.model_dump())
+        job.branding_config = branding
+
+    scene_plan = [dict(s) for s in (job.scene_plan or [])]
+    if payload.scenes is not None:
+        edits_by_num = {item.scene_number: item for item in payload.scenes}
+        assets_by_scene = {asset.scene_number: asset for asset in job.assets}
+        cursor = 0
+        updated_plan: list[dict[str, Any]] = []
+
+        for scene in scene_plan:
+            num = int(scene["scene_number"])
+            edit = edits_by_num.get(num)
+            if edit is not None:
+                if edit.title is not None:
+                    scene["title"] = edit.title
+                if edit.narration is not None:
+                    scene["narration"] = edit.narration
+                if edit.visual_instructions is not None:
+                    scene["visual_instructions"] = edit.visual_instructions
+                if edit.duration_seconds is not None:
+                    scene["duration_seconds"] = edit.duration_seconds
+                if edit.transition is not None:
+                    scene["transition"] = edit.transition
+                if edit.asset_override is not None:
+                    override_dict = edit.asset_override.model_dump()
+                    selected = _select_licensed_asset(
+                        num,
+                        scene.get("visual_instructions", ""),
+                        scene.get("title", ""),
+                        {num: override_dict},
+                    )
+                    scene["asset_type"] = selected["asset_type"]
+                    scene["asset_title"] = selected["title"]
+                    scene["asset_source_provider"] = selected["source_provider"]
+                    scene["asset_license_type"] = selected["license_type"]
+                    scene["asset_media_url"] = selected["media_url"]
+                    scene["copyright_cleared"] = True
+
+                    existing_asset = assets_by_scene.get(num)
+                    if existing_asset is not None:
+                        existing_asset.asset_type = selected["asset_type"]
+                        existing_asset.source_provider = selected["source_provider"]
+                        existing_asset.external_asset_id = selected["external_asset_id"]
+                        existing_asset.title = selected["title"]
+                        existing_asset.media_url = selected["media_url"]
+                        existing_asset.license_type = selected["license_type"]
+                        existing_asset.attribution = selected["attribution"]
+                        existing_asset.is_licensed = True
+                        existing_asset.copyright_cleared = True
+                        existing_asset.approved_for_use = True
+                    else:
+                        db.add(
+                            VideoAsset(
+                                workspace_id=job.workspace_id,
+                                video_job_id=job.id,
+                                scene_number=num,
+                                asset_type=selected["asset_type"],
+                                source_provider=selected["source_provider"],
+                                external_asset_id=selected["external_asset_id"],
+                                title=selected["title"],
+                                media_url=selected["media_url"],
+                                license_type=selected["license_type"],
+                                license_url=selected.get("license_url"),
+                                attribution=selected.get("attribution"),
+                                is_licensed=True,
+                                copyright_cleared=True,
+                                approved_for_use=True,
+                            )
+                        )
+
+            dur = max(5, int(scene.get("duration_seconds") or 15))
+            scene["duration_seconds"] = dur
+            scene["start_time_seconds"] = cursor
+            scene["end_time_seconds"] = cursor + dur
+            cursor += dur
+            updated_plan.append(scene)
+
+        job.scene_plan = updated_plan
+        job.total_duration_seconds = cursor
+        scene_plan = updated_plan
+
+    script = db.scalar(select(Script).where(Script.id == job.script_id))
+    voiceover_meta, generated_srt, generated_vtt = synthesize_voiceover_and_subtitles(
+        script, scene_plan, branding
+    )
+    job.voiceover_metadata = voiceover_meta
+
+    include_subtitles = bool(branding.get("include_subtitles", True))
+    if not include_subtitles:
+        job.subtitles_vtt = None
+        job.subtitles_srt = None
+    else:
+        if payload.subtitles_vtt is not None:
+            vtt_val = payload.subtitles_vtt.strip()
+            if vtt_val and "WEBVTT" not in vtt_val:
+                vtt_val = f"WEBVTT\n\n{vtt_val}"
+            job.subtitles_vtt = vtt_val + "\n" if vtt_val else generated_vtt
+        elif payload.scenes is not None or job.subtitles_vtt is None:
+            job.subtitles_vtt = generated_vtt
+
+        if payload.subtitles_srt is not None:
+            job.subtitles_srt = payload.subtitles_srt.strip() + "\n"
+        elif payload.scenes is not None or job.subtitles_srt is None:
+            job.subtitles_srt = generated_srt
+
+    db.flush()
+    passed, checks, err_msg, outputs_meta = _render_and_validate_job_outputs(job, cfg=cfg)
+    job.render_outputs = outputs_meta
+    job.validation_checks = checks
+    job.validation_status = "passed" if passed else "failed"
+    job.error_message = err_msg
+    db.commit()
+    return _to_job_response(_get_job_for_workspace(db, workspace_id=workspace_id, job_id=job.id))

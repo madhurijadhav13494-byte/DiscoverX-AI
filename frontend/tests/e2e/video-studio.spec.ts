@@ -45,6 +45,21 @@ test("video studio page plans scenes, renders video, previews, and exports MP4",
   await page.getByTestId("video-preview-btn").click();
   await expect(page.getByTestId("video-preview-player")).toBeVisible();
 
+  // Video Editing Studio: timeline, text, image, audio, subtitles, branding, aspect ratio, save
+  await expect(page.getByTestId("video-editing-studio")).toBeVisible();
+  await page.getByTestId("timeline-scene-1").click();
+  await page.getByTestId("scene-title-input").fill("E2E Edited Scene 1");
+  await page.getByTestId("scene-narration-input").fill("E2E updated narration text.");
+  await page.getByTestId("scene-asset-preset-select").selectOption("unsplash-arch-002");
+  await page.getByTestId("studio-voice-profile-select").selectOption("neural-en-warm");
+  await page.getByTestId("studio-brand-name-input").fill("E2E Studio Brand");
+  await page.getByTestId("studio-subtitles-vtt-input").fill(
+    "WEBVTT\n\n00:00:00.000 --> 00:00:20.000\nE2E edited subtitle line"
+  );
+  await page.getByTestId("studio-save-btn").click();
+  await expect(page.getByTestId("studio-autosave-status")).toHaveText("Saved");
+
   await page.getByTestId("video-export-btn").click();
   await expect(page.getByTestId("video-export-receipt")).toContainText(".mp4");
+  await expect(page.getByTestId("video-download-btn")).toBeVisible();
 });

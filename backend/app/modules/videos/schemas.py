@@ -43,12 +43,16 @@ class VideoBrandingConfig(BaseModel):
     brand_name: str = Field(default="DiscoverX Studio", min_length=1, max_length=120)
     primary_color: str = Field(default="#1D4ED8", min_length=4, max_length=32)
     watermark_text: str = Field(default="DiscoverX AI", max_length=120)
+    logo_url: str | None = Field(default=None, max_length=512)
     include_subtitles: bool = True
     include_background_audio: bool = True
     background_audio_track: str = Field(
         default="ambient-tech-pulse-cc0", min_length=1, max_length=128
     )
+    background_audio_volume: int = Field(default=35, ge=0, le=100)
     voice_profile: str = Field(default="neural-en-studio", min_length=1, max_length=64)
+    voiceover_volume: int = Field(default=100, ge=0, le=100)
+    voiceover_speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
 class VideoGenerateRequest(BaseModel):
@@ -86,7 +90,44 @@ class VideoScenePlanItem(BaseModel):
     asset_title: str
     asset_source_provider: str
     asset_license_type: str
+    asset_media_url: str | None = None
     copyright_cleared: bool
+
+
+class VideoSceneEditInput(BaseModel):
+    """Editable fields for a single scene in the Video Editing Studio."""
+
+    scene_number: int = Field(ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=256)
+    narration: str | None = Field(default=None, max_length=4000)
+    visual_instructions: str | None = Field(default=None, max_length=1000)
+    duration_seconds: int | None = Field(default=None, ge=5, le=600)
+    transition: Literal["crossfade", "slide_left", "cut", "dissolve"] | None = None
+    asset_override: VideoAssetOverrideInput | None = None
+
+
+class VideoStudioUpdateRequest(BaseModel):
+    """Autosave/persist payload for Video Editing Studio changes."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=512)
+    aspect_ratios: list[AspectRatioType] | None = Field(default=None, min_length=1)
+    branding: VideoBrandingConfig | None = None
+    scenes: list[VideoSceneEditInput] | None = None
+    subtitles_vtt: str | None = None
+    subtitles_srt: str | None = None
+
+
+class VideoCatalogAssetItem(BaseModel):
+    """Licensed stock or approved generated asset available in the studio catalog."""
+
+    external_asset_id: str
+    asset_type: str
+    source_provider: str
+    title: str
+    media_url: str
+    license_type: str
+    license_url: str | None = None
+    attribution: str | None = None
 
 
 class VideoAssetResponse(BaseModel):

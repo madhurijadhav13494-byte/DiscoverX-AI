@@ -189,6 +189,7 @@ def plan_scenes_and_assets(
                 "asset_title": asset["title"],
                 "asset_source_provider": asset["source_provider"],
                 "asset_license_type": asset["license_type"],
+                "asset_media_url": asset["media_url"],
                 "copyright_cleared": True,
             }
         )
@@ -198,7 +199,7 @@ def plan_scenes_and_assets(
 
 
 def synthesize_voiceover_and_subtitles(
-    script: Script,
+    script: Script | None,
     scene_plan: list[dict[str, Any]],
     branding: dict[str, Any],
 ) -> tuple[dict[str, Any], str, str]:
@@ -243,13 +244,16 @@ def synthesize_voiceover_and_subtitles(
     total_duration = scene_plan[-1]["end_time_seconds"] if scene_plan else 0
     voiceover_metadata = {
         "voice_profile": branding.get("voice_profile", "neural-en-studio"),
-        "language": script.language,
+        "voiceover_volume": int(branding.get("voiceover_volume", 100)),
+        "voiceover_speed": float(branding.get("voiceover_speed", 1.0)),
+        "language": script.language if script is not None else "en",
         "duration_seconds": total_duration,
         "word_count": total_words,
         "audio_codec": "aac",
         "sample_rate_hz": 44100,
         "background_audio_enabled": bool(branding.get("include_background_audio", True)),
         "background_audio_track": branding.get("background_audio_track", "ambient-tech-pulse-cc0"),
+        "background_audio_volume": int(branding.get("background_audio_volume", 35)),
         "segments": segments,
     }
     return (
@@ -327,9 +331,12 @@ def build_mp4_bytes(
         "branding": branding,
         "voiceover": {
             "voice_profile": voiceover_metadata.get("voice_profile"),
+            "voiceover_volume": voiceover_metadata.get("voiceover_volume", 100),
+            "voiceover_speed": voiceover_metadata.get("voiceover_speed", 1.0),
             "audio_codec": voiceover_metadata.get("audio_codec"),
             "sample_rate_hz": voiceover_metadata.get("sample_rate_hz"),
             "background_audio_track": voiceover_metadata.get("background_audio_track"),
+            "background_audio_volume": voiceover_metadata.get("background_audio_volume", 35),
         },
         "scenes": scene_plan,
         "subtitles_bytes": len(subtitles_vtt.encode("utf-8")),
