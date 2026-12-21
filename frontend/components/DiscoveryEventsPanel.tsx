@@ -1039,6 +1039,22 @@ export function DiscoveryEventsPanel() {
                       </div>
                     </div>
                     <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                      <Link
+                        href={`/research?discoveryId=${card.id}`}
+                        data-testid={`research-discovery-${card.id}`}
+                        style={{
+                          padding: "6px 10px",
+                          borderRadius: theme.radii.sm,
+                          border: `1px solid ${theme.colors.border}`,
+                          backgroundColor: theme.colors.surfaceMuted,
+                          color: theme.colors.primary,
+                          fontSize: "0.8rem",
+                          fontWeight: 600,
+                          textDecoration: "none",
+                        }}
+                      >
+                        Research
+                      </Link>
                       <button
                         type="button"
                         data-testid={`save-discovery-${card.id}`}

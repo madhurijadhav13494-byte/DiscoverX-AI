@@ -17,6 +17,7 @@ from app.modules.discoveries.router import search_router as discoveries_search_r
 from app.modules.identity.auth_router import auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.tenant import TenantContextMiddleware
+from app.modules.research.router import router as research_router
 from app.modules.sources.router import router as sources_router
 
 
@@ -102,6 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(sources_router)
     application.include_router(discoveries_router)
     application.include_router(discoveries_search_router)
+    application.include_router(research_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

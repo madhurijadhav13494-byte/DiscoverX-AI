@@ -9,6 +9,9 @@ from sqlalchemy import or_, select
 
 from app.core.config import get_settings
 from app.db.session import get_session_factory
+from app.modules.discoveries import models as _discoveries_models  # noqa: F401
+from app.modules.identity import models as _identity_models  # noqa: F401
+from app.modules.research import models as _research_models  # noqa: F401
 from app.modules.sources.models import Source
 from app.workers.base import BaseJobTask
 from app.workers.celery_app import celery_app
@@ -164,3 +167,21 @@ def retry_due_sources(self: BaseJobTask) -> dict[str, int]:
             else:
                 failed += 1
     return {"retried": retried, "succeeded": succeeded, "failed": failed}
+
+
+@celery_app.task(name="app.worker.run_research_job", base=BaseJobTask, bind=True)
+def run_research_job(self: BaseJobTask, *, job_id: str) -> dict[str, Any]:
+    """Execute a queued AI research job in the background worker."""
+    from app.modules.research.service import execute_research_job
+
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        job = execute_research_job(db, job_id=uuid.UUID(job_id))
+        if job is None:
+            return {"status": "missing", "job_id": job_id}
+        return {
+            "status": job.status,
+            "job_id": str(job.id),
+            "report_id": str(job.report.id) if job.report is not None else None,
+            "total_tokens": job.total_tokens,
+        }

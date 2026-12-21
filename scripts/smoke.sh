@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0008_discovery_interactions"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0009_research_jobs_and_reports"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -73,6 +73,9 @@ curl -fsS "${FRONTEND_URL}/integrations" | grep "source-registry-panel" >/dev/nu
 
 echo "Checking Discover events UI at ${FRONTEND_URL}/discover"
 curl -fsS "${FRONTEND_URL}/discover" | grep "discovery-events-panel" >/dev/null
+
+echo "Checking Research workspace UI at ${FRONTEND_URL}/research"
+curl -fsS "${FRONTEND_URL}/research" | grep "research-workspace-panel" >/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -266,6 +269,49 @@ curl -fsS "${API_URL}/api/v1/discoveries/recommended" \
 curl -fsS -X POST "${API_URL}/api/v1/discoveries/${disc_id}/dismiss" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" | grep '"interaction_type":"dismissed"' >/dev/null
+
+echo "Checking AI Research with Verification end-to-end flow at ${API_URL}"
+research_job="$(curl -fsS -X POST "${API_URL}/api/v1/research" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d "{\"discovery_event_id\":\"${disc_id}\"}")"
+research_job_id="$(printf '%s' "${research_job}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+
+research_status="queued"
+for _ in $(seq 1 30); do
+  status_payload="$(curl -fsS "${API_URL}/api/v1/research/${research_job_id}/status" \
+    -H "Authorization: Bearer ${owner_jwt}" \
+    -H "X-Workspace-ID: ${team_ws_id}")"
+  research_status="$(printf '%s' "${status_payload}" | python3 -c "import sys, json; print(json.load(sys.stdin)['status'])")"
+  if [[ "${research_status}" == "completed" ]]; then
+    break
+  fi
+  if [[ "${research_status}" == "failed" ]]; then
+    echo "Research job ${research_job_id} failed: ${status_payload}" >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+if [[ "${research_status}" != "completed" ]]; then
+  echo "Research job ${research_job_id} did not complete in time (status=${research_status})" >&2
+  exit 1
+fi
+
+research_report="$(curl -fsS "${API_URL}/api/v1/research/${research_job_id}/report" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}")"
+printf '%s\n' "${research_report}" | grep '"what_happened":' >/dev/null
+printf '%s\n' "${research_report}" | grep '"claims":' >/dev/null
+printf '%s\n' "${research_report}" | grep '"unverified_claims":' >/dev/null
+printf '%s\n' "${research_report}" | grep '"sources":' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/research/${research_job_id}/follow-up" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"focus_prompt":"Verify developer adoption signals"}' | grep "\"parent_job_id\":\"${research_job_id}\"" >/dev/null
 
 curl -fsS "${API_URL}/api/v1/sources/${src_id}/health" \
   -H "Authorization: Bearer ${owner_jwt}" \
