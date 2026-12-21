@@ -1,3 +1,4 @@
+from app.modules.identity.auth_router import auth_router
 from app.modules.identity.dependencies import (
     get_current_user,
     get_workspace_context,
@@ -6,9 +7,12 @@ from app.modules.identity.dependencies import (
 )
 from app.modules.identity.models import (
     DEFAULT_ROLE_PERMISSIONS,
+    AuthToken,
     Role,
     User,
+    UserSession,
     Workspace,
+    WorkspaceInvitation,
     WorkspaceMember,
 )
 from app.modules.identity.router import router as identity_router
@@ -28,13 +32,17 @@ from app.modules.identity.tenant import (
 )
 
 __all__ = [
+    "AuthToken",
     "DEFAULT_ROLE_PERMISSIONS",
     "Role",
     "TenantContextMiddleware",
     "User",
+    "UserSession",
     "WORKSPACE_ID_HEADER",
     "Workspace",
+    "WorkspaceInvitation",
     "WorkspaceMember",
+    "auth_router",
     "create_access_token",
     "decode_access_token",
     "get_current_user",

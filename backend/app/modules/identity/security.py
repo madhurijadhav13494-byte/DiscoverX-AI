@@ -80,6 +80,16 @@ def decode_access_token(token: str, settings: Settings | None = None) -> TokenPa
         raise AuthenticationError("Invalid or expired authentication token") from exc
 
 
+def generate_opaque_token() -> str:
+    """Generate a cryptographically random URL-safe token."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_opaque_token(token: str) -> str:
+    """Return the SHA-256 hex digest of an opaque token for safe DB storage."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def seed_default_roles(db: Session) -> dict[str, Role]:
     """Ensure default system RBAC roles exist in the database."""
     existing = {

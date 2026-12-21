@@ -16,7 +16,7 @@ echo "${ready_payload}" | grep -q '"minio":"ok"'
 
 echo "Checking API /system/status at ${API_URL}/system/status"
 curl -fsS "${API_URL}/system/status" | grep -q '"status":"ok"'
-curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0002_identity_tables"'
+curl -fsS "${API_URL}/system/status" | grep -q '"alembic_revision":"0003_accounts_workspaces"'
 curl -fsS "${API_URL}/system/status" | grep -q '"migration_current":true'
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -86,5 +86,76 @@ test -x "${REPO_ROOT}/infra/backups/backup-postgres.sh"
 test -x "${REPO_ROOT}/infra/backups/restore-postgres.sh"
 test -x "${REPO_ROOT}/infra/backups/prune-backups.sh"
 test -s "${REPO_ROOT}/infra/backups/retention-policy.json"
+
+echo "Checking Accounts, Workspaces & Members end-to-end flow at ${API_URL}"
+SMOKE_SUFFIX="$(date +%s)-$$"
+OWNER_EMAIL="smoke-owner-${SMOKE_SUFFIX}@discoverx.ai"
+MEMBER_EMAIL="smoke-member-${SMOKE_SUFFIX}@discoverx.ai"
+SMOKE_PASS="SmokePass123!"
+
+owner_reg="$(curl -fsS -X POST "${API_URL}/api/v1/auth/register" \
+  -H "Content-Type: application/json" \
+  -d "{\"email\":\"${OWNER_EMAIL}\",\"password\":\"${SMOKE_PASS}\",\"full_name\":\"Smoke Owner\"}")"
+owner_verify_token="$(printf '%s' "${owner_reg}" | python3 -c "import sys, json; print(json.load(sys.stdin)['verification_token'])")"
+
+owner_verify="$(curl -fsS -X POST "${API_URL}/api/v1/auth/verify-email" \
+  -H "Content-Type: application/json" \
+  -d "{\"token\":\"${owner_verify_token}\"}")"
+owner_default_ws="$(printf '%s' "${owner_verify}" | python3 -c "import sys, json; print(json.load(sys.stdin)['default_workspace_id'])")"
+
+owner_login="$(curl -fsS -X POST "${API_URL}/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d "{\"email\":\"${OWNER_EMAIL}\",\"password\":\"${SMOKE_PASS}\"}")"
+owner_jwt="$(printf '%s' "${owner_login}" | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")"
+
+curl -fsS -X PATCH "${API_URL}/api/v1/identity/me/profile" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "Content-Type: application/json" \
+  -d '{"bio":"Smoke test bio","timezone":"UTC"}' | grep -q 'Smoke test bio'
+
+curl -fsS "${API_URL}/api/v1/identity/sessions" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep -q '"is_current":true'
+
+team_ws="$(curl -fsS -X POST "${API_URL}/api/v1/identity/workspaces" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "Content-Type: application/json" \
+  -d "{\"name\":\"Smoke Team ${SMOKE_SUFFIX}\"}")"
+team_ws_id="$(printf '%s' "${team_ws}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+
+inv_res="$(curl -fsS -X POST "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/invitations" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "Content-Type: application/json" \
+  -d "{\"email\":\"${MEMBER_EMAIL}\",\"role\":\"member\"}")"
+inv_token="$(printf '%s' "${inv_res}" | python3 -c "import sys, json; print(json.load(sys.stdin)['invitation_token'])")"
+
+member_reg="$(curl -fsS -X POST "${API_URL}/api/v1/auth/register" \
+  -H "Content-Type: application/json" \
+  -d "{\"email\":\"${MEMBER_EMAIL}\",\"password\":\"${SMOKE_PASS}\",\"full_name\":\"Smoke Member\"}")"
+member_verify_token="$(printf '%s' "${member_reg}" | python3 -c "import sys, json; print(json.load(sys.stdin)['verification_token'])")"
+curl -fsS -X POST "${API_URL}/api/v1/auth/verify-email" \
+  -H "Content-Type: application/json" \
+  -d "{\"token\":\"${member_verify_token}\"}" >/dev/null
+
+member_login="$(curl -fsS -X POST "${API_URL}/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d "{\"email\":\"${MEMBER_EMAIL}\",\"password\":\"${SMOKE_PASS}\"}")"
+member_jwt="$(printf '%s' "${member_login}" | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")"
+
+curl -fsS -X POST "${API_URL}/api/v1/identity/invitations/accept" \
+  -H "Authorization: Bearer ${member_jwt}" \
+  -H "Content-Type: application/json" \
+  -d "{\"token\":\"${inv_token}\"}" | grep -q "${team_ws_id}"
+
+curl -fsS "${API_URL}/api/v1/identity/workspaces/${team_ws_id}/members" \
+  -H "Authorization: Bearer ${member_jwt}" | grep -q "${MEMBER_EMAIL}"
+
+cross_ws_code="$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${member_jwt}" "${API_URL}/api/v1/identity/workspaces/${owner_default_ws}/members")"
+if [[ "${cross_ws_code}" != "403" ]]; then
+  echo "Expected HTTP 403 for cross-workspace member access, got ${cross_ws_code}" >&2
+  exit 1
+fi
+
+curl -fsS -X POST "${API_URL}/api/v1/auth/logout" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep -q '"logged_out":true'
 
 echo "All smoke checks passed."

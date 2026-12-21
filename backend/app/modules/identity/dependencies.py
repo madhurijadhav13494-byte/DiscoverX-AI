@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -12,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.errors import AuthenticationError, AuthorizationError, BadRequestError
 from app.db.session import get_db
-from app.modules.identity.models import Role, User, Workspace, WorkspaceMember
+from app.modules.identity.models import Role, User, UserSession, Workspace, WorkspaceMember
 from app.modules.identity.schemas import AuthContext
 from app.modules.identity.security import decode_access_token
 from app.modules.identity.tenant import WORKSPACE_ID_HEADER, get_current_workspace_id
@@ -40,7 +41,26 @@ def get_current_user(
     if user is None or not user.is_active:
         raise AuthenticationError("Authenticated user account is inactive or does not exist")
 
+    if payload.sid is not None:
+        session = db.scalar(
+            select(UserSession).where(
+                UserSession.id == payload.sid,
+                UserSession.user_id == user.id,
+            )
+        )
+        now = datetime.now(UTC)
+        if session is None or session.revoked_at is not None:
+            raise AuthenticationError("Session has been revoked or does not exist")
+        expires_at = (
+            session.expires_at.replace(tzinfo=UTC)
+            if session.expires_at.tzinfo is None
+            else session.expires_at
+        )
+        if expires_at <= now:
+            raise AuthenticationError("Session has expired")
+
     request.state.user_id = user.id
+    request.state.session_id = payload.sid
     request.state.token_workspace_id = payload.workspace_id
     return user
 

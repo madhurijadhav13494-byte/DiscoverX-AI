@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import uuid
-from typing import TYPE_CHECKING
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, Boolean, ForeignKey, String, UniqueConstraint, Uuid
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, SoftDeleteMixin, TimestampMixin, UUIDPrimaryKeyMixin
@@ -19,6 +20,12 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "workspace:write",
         "members:read",
         "members:write",
+        "content:read",
+        "content:write",
+    ],
+    "member": [
+        "workspace:read",
+        "members:read",
         "content:read",
         "content:write",
     ],
@@ -50,6 +57,15 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
     is_superuser: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    is_verified: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bio: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    timezone: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="UTC", server_default="UTC"
+    )
+    preferences: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
     owned_workspaces: Mapped[list[Workspace]] = relationship(
         "Workspace",
@@ -144,3 +160,73 @@ class WorkspaceMember(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base
     workspace: Mapped[Workspace] = relationship("Workspace", back_populates="members")
     user: Mapped[User] = relationship("User", back_populates="memberships")
     role: Mapped[Role] = relationship("Role", back_populates="members")
+
+
+class AuthToken(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Single-use token for email verification and password reset."""
+
+    __tablename__ = "auth_tokens"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class UserSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Tracked authentication session for session listing and revocation."""
+
+    __tablename__ = "user_sessions"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_agent: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", server_default=""
+    )
+    ip_address: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
+    )
+    last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WorkspaceInvitation(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """Pending or accepted invitation to join a workspace with a specific role."""
+
+    __tablename__ = "workspace_invitations"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("roles.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    invited_by_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending", server_default="pending"
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

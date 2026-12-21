@@ -12,6 +12,7 @@ from app.core.s3 import ping_s3
 from app.core.security import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core.telemetry import configure_telemetry
 from app.db.session import get_alembic_status
+from app.modules.identity.auth_router import auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.tenant import TenantContextMiddleware
 
@@ -93,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_telemetry(application, cfg)
     application.add_middleware(CorrelationIdMiddleware)
 
+    application.include_router(auth_router)
     application.include_router(identity_router)
 
     @application.get("/health", tags=["system"])
