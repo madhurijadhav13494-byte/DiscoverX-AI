@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0012_social_accounts_and_posts"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0013_analytics_metrics"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -87,6 +87,9 @@ echo "Checking Calendar Publishing UI at ${FRONTEND_URL}/calendar"
 calendar_html="$(curl -fsS "${FRONTEND_URL}/calendar")"
 printf '%s\n' "${calendar_html}" | grep "publishing-panel" >/dev/null
 printf '%s\n' "${calendar_html}" | grep "content-calendar-section" >/dev/null
+
+echo "Checking Analytics UI at ${FRONTEND_URL}/analytics"
+curl -fsS "${FRONTEND_URL}/analytics" | grep "analytics-dashboard" >/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -493,6 +496,29 @@ curl -fsS -X PATCH "${API_URL}/api/v1/posts/${cal_post_id}/reschedule" \
 curl -fsS "${API_URL}/api/v1/posts/calendar?status=scheduled&platform=youtube" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" | grep "${cal_post_id}" >/dev/null
+
+echo "Checking Analytics metrics collection and endpoints at ${API_URL}"
+curl -fsS -X POST "${API_URL}/api/v1/analytics/collect" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d "{\"entries\":[{\"social_post_id\":\"${post_id}\",\"views\":250,\"likes\":25,\"comments\":5,\"shares\":0,\"watch_time_seconds\":null}]}" | grep '"collected_count":1' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/analytics/overview?time_range=30d" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"views":250' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/analytics/platforms?time_range=30d" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"watch_time_seconds":null' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/analytics/content?time_range=30d" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep "${post_id}" >/dev/null
+
+curl -fsS "${API_URL}/api/v1/analytics/trends?time_range=30d" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"has_data":true' >/dev/null
 
 curl -fsS -X DELETE "${API_URL}/api/v1/social/accounts/${social_account_id}" \
   -H "Authorization: Bearer ${owner_jwt}" \

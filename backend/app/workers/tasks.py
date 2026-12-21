@@ -9,6 +9,7 @@ from sqlalchemy import or_, select
 
 from app.core.config import get_settings
 from app.db.session import get_session_factory
+from app.modules.analytics import models as _analytics_models  # noqa: F401
 from app.modules.content import models as _content_models  # noqa: F401
 from app.modules.discoveries import models as _discoveries_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
@@ -214,3 +215,13 @@ def publish_social_post(self: BaseJobTask, *, post_id: str) -> dict[str, Any]:
     from app.modules.social.service import publish_post_worker_job
 
     return publish_post_worker_job(uuid.UUID(post_id))
+
+
+@celery_app.task(name="app.worker.collect_analytics_metrics", base=BaseJobTask, bind=True)
+def collect_analytics_metrics(self: BaseJobTask) -> dict[str, int]:
+    """Collect analytics metrics across all workspaces with connected published posts."""
+    from app.modules.analytics.service import collect_all_workspaces_metrics
+
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        return collect_all_workspaces_metrics(db)

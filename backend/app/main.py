@@ -12,6 +12,7 @@ from app.core.s3 import ping_s3
 from app.core.security import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core.telemetry import configure_telemetry
 from app.db.session import get_alembic_status
+from app.modules.analytics.router import router as analytics_router
 from app.modules.content.router import router as content_router
 from app.modules.discoveries.router import router as discoveries_router
 from app.modules.discoveries.router import search_router as discoveries_search_router
@@ -111,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(videos_router)
     application.include_router(social_router)
     application.include_router(posts_router)
+    application.include_router(analytics_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

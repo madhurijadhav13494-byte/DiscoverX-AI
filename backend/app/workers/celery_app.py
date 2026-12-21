@@ -31,5 +31,9 @@ celery_app.conf.update(
             "task": "app.worker.poll_due_sources",
             "schedule": 60.0,
         },
+        "collect-analytics-metrics-every-15m": {
+            "task": "app.worker.collect_analytics_metrics",
+            "schedule": 900.0,
+        },
     },
 )
