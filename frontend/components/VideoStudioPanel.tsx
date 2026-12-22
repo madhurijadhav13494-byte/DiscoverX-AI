@@ -763,6 +763,59 @@ export function VideoStudioPanel() {
             </div>
           </div>
 
+          <div data-testid="video-render-progress" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.78rem", color: theme.colors.textMuted }}>
+              <span>Render Pipeline Progress</span>
+              <span>
+                {selectedJob.status === "completed"
+                  ? "100%"
+                  : selectedJob.status === "validating"
+                    ? "85%"
+                    : selectedJob.status === "rendering"
+                      ? "65%"
+                      : selectedJob.status === "planning"
+                        ? "35%"
+                        : selectedJob.status === "queued"
+                          ? "15%"
+                          : "0%"}
+              </span>
+            </div>
+            <div
+              style={{
+                width: "100%",
+                height: "6px",
+                borderRadius: "999px",
+                backgroundColor: "#E5E7EB",
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  height: "100%",
+                  width:
+                    selectedJob.status === "completed"
+                      ? "100%"
+                      : selectedJob.status === "validating"
+                        ? "85%"
+                        : selectedJob.status === "rendering"
+                          ? "65%"
+                          : selectedJob.status === "planning"
+                            ? "35%"
+                            : selectedJob.status === "queued"
+                              ? "15%"
+                              : "0%",
+                  backgroundColor:
+                    selectedJob.status === "failed"
+                      ? "#DC2626"
+                      : selectedJob.status === "completed"
+                        ? "#16A34A"
+                        : theme.colors.accent,
+                  transition: "width 0.25s ease",
+                }}
+              />
+            </div>
+          </div>
+
           <div data-testid="video-scene-plan">
             <h4 style={{ margin: "0 0 6px", fontSize: "0.9rem" }}>
               Scene Plan &amp; Licensed Assets ({selectedJob.scene_plan.length})

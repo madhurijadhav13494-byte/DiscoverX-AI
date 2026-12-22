@@ -26,12 +26,12 @@ from app.modules.identity.tenant import TenantContextMiddleware
 from app.modules.identity.users import users_router
 from app.modules.identity.workspaces import workspaces_router
 from app.modules.jobs.router import router as jobs_router
+from app.modules.media import media_project_router, media_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.orchestration.router import router as orchestration_router
 from app.modules.research.router import router as research_router
 from app.modules.social.router import posts_router, social_router
 from app.modules.sources.router import router as sources_router
-from app.modules.videos.router import router as videos_router
 
 
 def check_postgres(database_url: str) -> bool:
@@ -121,7 +121,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(discoveries_search_router)
     application.include_router(research_router)
     application.include_router(content_router)
-    application.include_router(videos_router)
+    application.include_router(media_router)
+    application.include_router(media_project_router)
     application.include_router(social_router)
     application.include_router(posts_router)
     application.include_router(analytics_router)

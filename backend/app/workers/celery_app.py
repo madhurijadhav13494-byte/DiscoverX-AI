@@ -10,7 +10,7 @@ celery_app = Celery(
     "discoverx_ai",
     broker=settings.redis_url,
     backend=settings.redis_url,
-    include=["app.workers.tasks", "app.workers.ingestion_tasks"],
+    include=["app.workers.tasks", "app.workers.ingestion_tasks", "app.workers.video_tasks"],
 )
 
 celery_app.conf.update(

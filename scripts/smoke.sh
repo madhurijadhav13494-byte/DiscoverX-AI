@@ -443,6 +443,16 @@ curl -fsS "${API_URL}/api/v1/videos" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" | grep "${video_job_id}" >/dev/null
 
+curl -fsS "${API_URL}/api/v1/videos/${video_job_id}/project" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep "\"job_id\":\"${video_job_id}\"" >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/videos/${video_job_id}/project/scenes/1/image" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"external_asset_id":"unsplash-arch-002"}' | grep '"Cloud architecture diagram and server rack"' >/dev/null
+
 echo "Checking Social Account Connection, Publishing Agent Approval Gate, History & Retry at ${API_URL}"
 social_connect="$(curl -fsS -X POST "${API_URL}/api/v1/social/accounts/connect" \
   -H "Authorization: Bearer ${owner_jwt}" \

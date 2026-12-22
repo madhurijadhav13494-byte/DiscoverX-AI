@@ -1,10 +1,10 @@
 import { ModulePage } from "@/components/ModulePage";
-import { VideoStudioPanel } from "@/components/VideoStudioPanel";
+import { VideoStudioView } from "./VideoStudioView";
 
 export default function VideoStudioPage() {
   return (
     <ModulePage slug="video-studio">
-      <VideoStudioPanel />
+      <VideoStudioView />
     </ModulePage>
   );
 }
