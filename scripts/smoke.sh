@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0014_billing_subscriptions_usage"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0015_notifications"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -561,6 +561,25 @@ curl -fsS "${API_URL}/api/v1/billing/invoices" \
 curl -fsS "${API_URL}/api/v1/billing/usage" \
   -H "Authorization: Bearer ${owner_jwt}" \
   -H "X-Workspace-ID: ${team_ws_id}" | grep '"monthly_credit_limit":5000' >/dev/null
+
+echo "Checking Notification Events & Delivery at ${API_URL}"
+curl -fsS "${API_URL}/api/v1/notifications/channels" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"subscription_changed"' >/dev/null
+
+notif_list="$(curl -fsS "${API_URL}/api/v1/notifications" \
+  -H "Authorization: Bearer ${owner_jwt}")"
+printf '%s' "${notif_list}" | grep '"welcome"' >/dev/null
+printf '%s' "${notif_list}" | grep '"subscription_changed"' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/notifications/reminders/check" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"reminders_sent"' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/notifications/read-all" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"updated_count"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/notifications?unread_only=true" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"unread_count":0' >/dev/null
 
 echo "Checking Data Export & Secure Account Deletion at ${API_URL}"
 curl -fsS "${API_URL}/api/v1/identity/me/export" \

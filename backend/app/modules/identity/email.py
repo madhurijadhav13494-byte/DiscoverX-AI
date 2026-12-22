@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,7 +43,7 @@ def dispatch_transactional_email(
 ) -> None:
     """Dispatch a transactional email via Celery worker with test-mode outbox capture."""
     cfg = settings or get_settings()
-    if cfg.environment == "test":
+    if cfg.environment == "test" or "pytest" in sys.modules:
         _TEST_EMAIL_OUTBOX.append(
             DispatchedEmail(
                 to_email=to_email,

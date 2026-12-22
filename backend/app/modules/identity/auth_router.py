@@ -152,6 +152,21 @@ def verify_email(
         default_ws_name = workspace.name
 
     db.commit()
+
+    from app.modules.notifications.service import emit_notification
+
+    emit_notification(
+        db,
+        event_type="welcome",
+        title="Welcome to DiscoverX AI",
+        message=f"Your email is verified and '{default_ws_name}' is ready to use.",
+        user_id=user.id,
+        workspace_id=default_ws_id,
+        action_url="/overview",
+        metadata={"workspace_name": default_ws_name},
+        commit=True,
+    )
+
     return VerifyEmailResponse(
         verified=True,
         user_id=user.id,

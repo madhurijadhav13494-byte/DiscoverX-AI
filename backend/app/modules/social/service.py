@@ -401,6 +401,28 @@ def _run_publish_execution(
         post.status = "failed"
         post.error_message = error_msg
 
+    from app.modules.notifications.service import emit_notification
+
+    emit_notification(
+        db,
+        event_type="publish_succeeded" if ok else "publish_failed",
+        title=(f"Published to {post.platform}" if ok else f"Publishing failed on {post.platform}"),
+        message=(
+            f"Your {post.platform} post was published successfully."
+            if ok
+            else f"Your {post.platform} post failed to publish: {error_msg or 'unknown error'}."
+        ),
+        user_id=post.created_by_user_id,
+        workspace_id=post.workspace_id,
+        action_url="/calendar",
+        metadata={
+            "post_id": str(post.id),
+            "platform": post.platform,
+            "status": post.status,
+        },
+        commit=False,
+    )
+
     db.commit()
     db.refresh(post)
     return post

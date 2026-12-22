@@ -615,6 +615,27 @@ def _attach_article_to_discovery_event(
         )
 
     run_discovery_agent_for_event(db, event=target_event, record_history=True)
+    if created_new and target_event.importance_score >= 0.60:
+        from app.modules.notifications.service import emit_notification
+
+        emit_notification(
+            db,
+            event_type="important_discovery",
+            title=f"Important discovery: {target_event.title[:120]}",
+            message=(
+                f"High-importance discovery ({target_event.primary_category}, "
+                f"score {target_event.importance_score:.2f}) from "
+                f"{article.publisher or source.name}."
+            ),
+            workspace_id=target_event.workspace_id,
+            action_url="/discover",
+            metadata={
+                "discovery_event_id": str(target_event.id),
+                "importance_score": target_event.importance_score,
+                "category": target_event.primary_category,
+            },
+            commit=False,
+        )
     return target_event
 
 

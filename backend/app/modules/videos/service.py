@@ -387,6 +387,19 @@ def execute_video_job(
             estimated_cost_usd=job.estimated_cost_usd,
             commit=False,
         )
+        from app.modules.notifications.service import emit_notification
+
+        emit_notification(
+            db,
+            event_type="video_completed",
+            title="Video rendering completed",
+            message="Your video has passed validation and is ready for preview and export.",
+            user_id=job.created_by_user_id,
+            workspace_id=job.workspace_id,
+            action_url="/video-studio",
+            metadata={"video_job_id": str(job.id), "render_provider": job.render_provider},
+            commit=False,
+        )
     db.commit()
     return _get_job_for_workspace(db, workspace_id=job.workspace_id, job_id=job.id)
 

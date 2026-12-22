@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
+import { NotificationCenter } from "@/components/NotificationCenter";
 import { MODULES } from "@/lib/modules";
 import { theme } from "@/styles/theme";
 
@@ -53,6 +54,8 @@ export function AppShell({ children }: AppShellProps) {
             DiscoverX AI
           </Link>
         </div>
+
+        <NotificationCenter />
 
         <nav style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
           {MODULES.map((mod) => {

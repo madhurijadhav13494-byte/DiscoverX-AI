@@ -299,6 +299,22 @@ def checkout_subscription(
         paid_at=now,
     )
     db.add(invoice)
+
+    from app.modules.notifications.service import emit_notification
+
+    emit_notification(
+        db,
+        event_type="subscription_changed",
+        title=f"Subscription active: {plan_meta['name']} plan",
+        message=(
+            f"Your workspace subscription is now on the {plan_meta['name']} "
+            f"({payload.billing_interval}) plan with {sub.monthly_credit_limit} monthly credits."
+        ),
+        workspace_id=workspace_id,
+        action_url="/billing",
+        metadata={"plan_id": payload.plan_id, "billing_interval": payload.billing_interval},
+        commit=False,
+    )
     db.commit()
     return get_subscription_summary(db, workspace_id)
 
@@ -341,6 +357,22 @@ def upgrade_subscription(
         paid_at=now,
     )
     db.add(invoice)
+
+    from app.modules.notifications.service import emit_notification
+
+    emit_notification(
+        db,
+        event_type="subscription_changed",
+        title=f"Subscription updated to {plan_meta['name']}",
+        message=(
+            f"Your workspace plan has been updated to {plan_meta['name']} ({interval}) "
+            f"with {sub.monthly_credit_limit} monthly credits."
+        ),
+        workspace_id=workspace_id,
+        action_url="/billing",
+        metadata={"plan_id": payload.plan_id, "billing_interval": interval},
+        commit=False,
+    )
     db.commit()
     return get_subscription_summary(db, workspace_id)
 
@@ -441,6 +473,22 @@ def process_payment_webhook(db: Session, payload: PaymentWebhookPayload) -> Paym
             is_resolved=False,
         )
         db.add(notification)
+
+        from app.modules.notifications.service import emit_notification
+
+        emit_notification(
+            db,
+            event_type="subscription_changed",
+            title="Payment failed — action required",
+            message=(
+                f"Your {PLANS.get(sub.plan_id, PLANS['free'])['name']} subscription renewal "
+                f"failed ({reason})."
+            ),
+            workspace_id=payload.workspace_id,
+            action_url="/billing",
+            metadata={"event_type": payload.event_type, "reason": reason},
+            commit=False,
+        )
 
     elif payload.event_type == "invoice.payment_succeeded":
         sub.status = "active"
@@ -599,6 +647,34 @@ def record_ai_usage(
         metadata_json=metadata_json or {},
     )
     db.add(record)
+
+    if sub.monthly_credit_limit > 0 and credits_charged > 0:
+        prev_used = sub.credits_used - credits_charged
+        ratio_now = sub.credits_used / sub.monthly_credit_limit
+        ratio_prev = prev_used / sub.monthly_credit_limit
+        if (ratio_prev < 0.8 <= ratio_now) or (ratio_prev < 1.0 <= ratio_now):
+            from app.modules.notifications.service import emit_notification
+
+            pct = min(100, int(round(ratio_now * 100)))
+            emit_notification(
+                db,
+                event_type="credit_warning",
+                title=f"AI credit usage at {pct}%",
+                message=(
+                    f"Workspace has used {sub.credits_used} of {sub.monthly_credit_limit} "
+                    f"monthly AI credits ({pct}%)."
+                ),
+                user_id=user_id,
+                workspace_id=workspace_id,
+                action_url="/billing",
+                metadata={
+                    "credits_used": sub.credits_used,
+                    "monthly_credit_limit": sub.monthly_credit_limit,
+                    "percent_used": pct,
+                },
+                commit=False,
+            )
+
     if commit:
         db.commit()
         db.refresh(record)

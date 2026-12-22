@@ -645,6 +645,19 @@ def generate_script_for_project(
         estimated_cost_usd=script.estimated_cost_usd,
         commit=False,
     )
+    from app.modules.notifications.service import emit_notification
+
+    emit_notification(
+        db,
+        event_type="script_completed",
+        title=f"Script ready: {script.title[:120]}",
+        message="Your generated script is ready for review in Script Studio.",
+        user_id=user_id,
+        workspace_id=workspace_id,
+        action_url="/scripts",
+        metadata={"script_id": str(script.id), "project_id": str(project.id)},
+        commit=False,
+    )
     db.commit()
     db.refresh(script)
     return _to_script_response(db, script)

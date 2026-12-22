@@ -13,6 +13,7 @@ from app.modules.analytics import models as _analytics_models  # noqa: F401
 from app.modules.content import models as _content_models  # noqa: F401
 from app.modules.discoveries import models as _discoveries_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
+from app.modules.notifications import models as _notifications_models  # noqa: F401
 from app.modules.research import models as _research_models  # noqa: F401
 from app.modules.social import models as _social_models  # noqa: F401
 from app.modules.sources.models import Source
@@ -225,3 +226,14 @@ def collect_analytics_metrics(self: BaseJobTask) -> dict[str, int]:
     session_factory = get_session_factory()
     with session_factory() as db:
         return collect_all_workspaces_metrics(db)
+
+
+@celery_app.task(name="app.worker.send_scheduled_post_reminders", base=BaseJobTask, bind=True)
+def send_scheduled_post_reminders(self: BaseJobTask, *, window_minutes: int = 60) -> dict[str, int]:
+    """Dispatch scheduled-post reminder notifications for upcoming posts."""
+    from app.modules.notifications.service import dispatch_due_scheduled_post_reminders
+
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        sent = dispatch_due_scheduled_post_reminders(db, window_minutes=window_minutes)
+        return {"reminders_sent": sent}

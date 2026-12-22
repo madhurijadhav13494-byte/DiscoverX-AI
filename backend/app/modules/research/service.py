@@ -611,6 +611,20 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
             estimated_cost_usd=cost_usd,
             commit=False,
         )
+        from app.modules.notifications.service import emit_notification
+
+        topic_label = (event.title if event is not None else None) or job.focus_prompt or "Research"
+        emit_notification(
+            db,
+            event_type="research_completed",
+            title=f"Research completed: {topic_label[:120]}",
+            message="Your AI deep research report is ready with verified claims and sources.",
+            user_id=job.requested_by_user_id,
+            workspace_id=job.workspace_id,
+            action_url="/research",
+            metadata={"job_id": str(job.id), "topic": topic_label},
+            commit=False,
+        )
         db.commit()
         db.refresh(job)
         return job
