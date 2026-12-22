@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -111,12 +112,27 @@ class Script(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     estimated_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    approval_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending", index=True
+    )
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     project: Mapped[ContentProject] = relationship(back_populates="scripts")
     versions: Mapped[list[ScriptVersion]] = relationship(
         back_populates="script",
         cascade="all, delete-orphan",
         order_by="ScriptVersion.version_number.desc()",
+    )
+    scene_rows: Mapped[list[ScriptScene]] = relationship(
+        back_populates="script",
+        cascade="all, delete-orphan",
+        order_by="ScriptScene.scene_number.asc()",
     )
 
 
@@ -158,3 +174,31 @@ class ScriptVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     call_to_action: Mapped[str] = mapped_column(Text, nullable=False)
 
     script: Mapped[Script] = relationship(back_populates="versions")
+
+
+class ScriptScene(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Normalized scene record linked to a generated or edited script."""
+
+    __tablename__ = "scenes"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    script_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("scripts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    scene_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    narration: Mapped[str] = mapped_column(Text, nullable=False)
+    visual_instructions: Mapped[str] = mapped_column(Text, nullable=False)
+    subtitle_text: Mapped[str] = mapped_column(Text, nullable=False)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+    script: Mapped[Script] = relationship(back_populates="scene_rows")

@@ -148,4 +148,116 @@ describe("ScriptStudioPanel", () => {
 
     expect(fetchMock).toHaveBeenCalled();
   });
+
+  it("supports distraction-free mode, per-scene regeneration, and script approval", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => "test-jwt",
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    });
+
+    const baseScript = {
+      id: "scr-1",
+      workspace_id: "ws-1",
+      content_project_id: "proj-1",
+      research_report_id: null,
+      parent_script_id: null,
+      title: "Agentic Runtime 4.0",
+      language: "en",
+      tone: "engaging",
+      audience: "developers",
+      video_format: "explainer",
+      duration_seconds: 120,
+      platform: "youtube",
+      content_category: "tech_review",
+      is_translation: false,
+      current_version_number: 1,
+      status: "ready",
+      approval_status: "pending",
+      hook: "Hook text",
+      introduction: "Intro text",
+      scenes: [
+        {
+          scene_number: 1,
+          title: "Scene 1",
+          narration: "Initial narration",
+          visual_instructions: "Show diagram",
+          subtitle_text: "[1] Initial narration",
+          duration_seconds: 40,
+        },
+      ],
+      visual_instructions: "Scene 1: Show diagram",
+      subtitle_text: "[1] Initial narration",
+      conclusion: "Conclusion text",
+      call_to_action: "Subscribe!",
+      model_name: "script-agent-v1",
+      total_tokens: 100,
+      estimated_cost_usd: 0.0004,
+      translation_ids: [],
+      created_at: "2026-12-22T10:00:00Z",
+      updated_at: "2026-12-22T10:00:00Z",
+    };
+
+    const regeneratedScript = {
+      ...baseScript,
+      current_version_number: 2,
+      scenes: [
+        {
+          ...baseScript.scenes[0],
+          narration: "Refined scene 1 narration",
+        },
+      ],
+    };
+
+    const approvedScript = {
+      ...regeneratedScript,
+      status: "approved",
+      approval_status: "approved",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.includes("/api/v1/content/scripts?limit=25")) {
+        return new Response(JSON.stringify([baseScript]), { status: 200 });
+      }
+      if (url.includes("/api/v1/research?limit=25")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes("/api/v1/content/scripts/scr-1/versions")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/content/scripts/scr-1/regenerate") && method === "POST") {
+        return new Response(JSON.stringify(regeneratedScript), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/content/scripts/scr-1/approve") && method === "POST") {
+        return new Response(JSON.stringify(approvedScript), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    render(<ScriptStudioPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("script-floating-toolbar")).toBeTruthy();
+    });
+
+    // Toggle distraction-free mode hides config form
+    expect(screen.getByTestId("script-generate-form")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("script-distraction-free-toggle"));
+    expect(screen.queryByTestId("script-generate-form")).toBeNull();
+
+    // Regenerate scene 1
+    fireEvent.click(screen.getByTestId("script-regenerate-scene-1-btn"));
+    await waitFor(() => {
+      const narration = screen.getByTestId("script-scene-1-narration") as HTMLTextAreaElement;
+      expect(narration.value).toBe("Refined scene 1 narration");
+    });
+
+    // Approve script
+    fireEvent.click(screen.getByTestId("script-approve-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("script-approval-badge").textContent).toBe("Approved");
+    });
+  });
 });

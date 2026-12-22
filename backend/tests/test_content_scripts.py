@@ -232,3 +232,34 @@ async def test_manual_topic_script_generation_without_research_report(
     assert script["language"] == "en"
     assert script["platform"] == "linkedin"
     assert len(script["scenes"]) == 3
+    assert script["approval_status"] == "pending"
+
+    # Per-scene regeneration (only scene 2 should change)
+    scene1_before = script["scenes"][0]["narration"]
+    regen_scene_resp = await async_client.post(
+        f"/api/v1/content/scripts/{script['id']}/regenerate",
+        headers=owner_auth_headers,
+        json={
+            "section": "scenes",
+            "scene_number": 2,
+            "instructions": "Include a concrete memory benchmark",
+        },
+    )
+    assert regen_scene_resp.status_code == 200
+    regen_script = regen_scene_resp.json()
+    assert regen_script["current_version_number"] == 2
+    assert regen_script["scenes"][0]["narration"] == scene1_before
+    assert "memory benchmark" in regen_script["scenes"][1]["narration"]
+
+    # Approve script
+    approve_resp = await async_client.post(
+        f"/api/v1/content/scripts/{script['id']}/approve",
+        headers=owner_auth_headers,
+        json={"status": "approved", "notes": "Ready for video generation."},
+    )
+    assert approve_resp.status_code == 200
+    approved = approve_resp.json()
+    assert approved["approval_status"] == "approved"
+    assert approved["status"] == "approved"
+    assert approved["approval_notes"] == "Ready for video generation."
+    assert approved["approved_at"] is not None

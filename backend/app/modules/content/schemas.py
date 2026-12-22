@@ -102,11 +102,19 @@ ScriptSectionName = Literal[
 
 
 class ScriptRegenerateSectionRequest(BaseModel):
-    """Payload to regenerate a single section of an existing script."""
+    """Payload to regenerate a single section or scene of an existing script."""
 
     section: ScriptSectionName
+    scene_number: int | None = Field(default=None, ge=1)
     instructions: str | None = Field(default=None, max_length=1000)
     tone: str | None = Field(default=None, max_length=64)
+
+
+class ScriptApprovalRequest(BaseModel):
+    """Payload to approve or reject a script."""
+
+    status: Literal["approved", "rejected"]
+    notes: str | None = Field(default=None, max_length=1000)
 
 
 class ScriptTranslateRequest(BaseModel):
@@ -176,6 +184,10 @@ class ScriptResponse(BaseModel):
     output_tokens: int
     total_tokens: int
     estimated_cost_usd: float
+    approval_status: str = "pending"
+    approved_by_user_id: uuid.UUID | None = None
+    approved_at: datetime | None = None
+    approval_notes: str | None = None
     translation_ids: list[uuid.UUID] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime

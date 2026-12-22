@@ -1,21 +1,27 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.agents.script import (
+    regenerate_section_with_agent,
+    run_script_graph,
+)
 from app.core.errors import BadRequestError, NotFoundError
 from app.modules.billing.service import (
     OPERATION_CREDIT_COSTS,
     enforce_credits,
     record_ai_usage,
 )
-from app.modules.content.models import ContentProject, Script, ScriptVersion
+from app.modules.content.models import ContentProject, Script, ScriptScene, ScriptVersion
 from app.modules.content.schemas import (
     ContentProjectCreate,
     ContentProjectResponse,
+    ScriptApprovalRequest,
     ScriptGenerateRequest,
     ScriptRegenerateSectionRequest,
     ScriptResponse,
@@ -218,10 +224,33 @@ def _to_script_response(
         output_tokens=script.output_tokens,
         total_tokens=script.total_tokens,
         estimated_cost_usd=script.estimated_cost_usd,
+        approval_status=script.approval_status,
+        approved_by_user_id=script.approved_by_user_id,
+        approved_at=script.approved_at,
+        approval_notes=script.approval_notes,
         translation_ids=translation_ids,
         created_at=script.created_at,
         updated_at=script.updated_at,
     )
+
+
+def _sync_script_scenes(db: Session, *, script: Script) -> None:
+    """Synchronize normalized rows in the scenes table from script.scenes JSON."""
+    db.execute(delete(ScriptScene).where(ScriptScene.script_id == script.id))
+    for idx, scene in enumerate(list(script.scenes or []), start=1):
+        db.add(
+            ScriptScene(
+                workspace_id=script.workspace_id,
+                script_id=script.id,
+                scene_number=int(scene.get("scene_number", idx)),
+                title=str(scene.get("title", f"Scene {idx}")),
+                narration=str(scene.get("narration", "")),
+                visual_instructions=str(scene.get("visual_instructions", "")),
+                subtitle_text=str(scene.get("subtitle_text", "")),
+                duration_seconds=int(scene.get("duration_seconds", 30)),
+                metadata_json={},
+            )
+        )
 
 
 def _create_version_snapshot(
@@ -562,7 +591,7 @@ def generate_script_for_project(
     platform = (payload.platform or project.platform).strip()
     content_category = (payload.content_category or project.content_category).strip()
 
-    generated = _synthesize_script_content(
+    graph_state = run_script_graph(
         topic=topic,
         audience=audience,
         language=language,
@@ -574,6 +603,7 @@ def generate_script_for_project(
         report=report,
         focus_instructions=payload.focus_instructions,
     )
+    generated = graph_state["script_payload"]
 
     prompt_summary = f"{topic} {audience} {language} {tone} {payload.focus_instructions or ''}"
     input_tokens = _estimate_tokens(prompt_summary)
@@ -622,6 +652,7 @@ def generate_script_for_project(
     )
     db.add(script)
     db.flush()
+    _sync_script_scenes(db, script=script)
 
     _create_version_snapshot(
         db,
@@ -732,6 +763,9 @@ def update_script(
     if not changed_fields:
         raise BadRequestError("No non-null fields provided for script update")
 
+    if "scenes" in changed_fields:
+        _sync_script_scenes(db, script=script)
+
     script.current_version_number += 1
     _create_version_snapshot(
         db,
@@ -775,30 +809,45 @@ def regenerate_script_section(
         )
 
     effective_tone = (payload.tone or script.tone).strip()
-    regenerated = _synthesize_script_content(
-        topic=project.topic,
-        audience=script.audience,
-        language=script.language,
-        tone=effective_tone,
-        video_format=script.video_format,
-        duration_seconds=script.duration_seconds,
-        platform=script.platform,
-        content_category=script.content_category,
-        report=report,
-        focus_instructions=payload.instructions or f"Regenerated {payload.section}",
-    )
-
     section: ScriptSectionName = payload.section
-    new_value = regenerated[section]
-    if isinstance(new_value, str) and payload.instructions:
-        new_value = f"{new_value} (Refined: {payload.instructions.strip()})"
-    elif isinstance(new_value, list) and payload.instructions:
-        for item in new_value:
-            item["narration"] = f"{item['narration']} [{payload.instructions.strip()}]"
+    if section == "scenes" and payload.scene_number is not None:
+        regenerated_partial = regenerate_section_with_agent(
+            section=section,
+            title=script.title,
+            tone=effective_tone,
+            platform=script.platform,
+            language=script.language,
+            current_scenes=list(script.scenes or []),
+            instructions=payload.instructions,
+            scene_number=payload.scene_number,
+        )
+        new_value: Any = regenerated_partial["scenes"]
+    else:
+        regenerated = _synthesize_script_content(
+            topic=project.topic,
+            audience=script.audience,
+            language=script.language,
+            tone=effective_tone,
+            video_format=script.video_format,
+            duration_seconds=script.duration_seconds,
+            platform=script.platform,
+            content_category=script.content_category,
+            report=report,
+            focus_instructions=payload.instructions or f"Regenerated {payload.section}",
+        )
+        new_value = regenerated[section]
+        if isinstance(new_value, str) and payload.instructions:
+            new_value = f"{new_value} (Refined: {payload.instructions.strip()})"
+        elif isinstance(new_value, list) and payload.instructions:
+            for item in new_value:
+                item["narration"] = f"{item['narration']} [{payload.instructions.strip()}]"
 
     setattr(script, section, new_value)
+    if section == "scenes":
+        _sync_script_scenes(db, script=script)
     if payload.tone:
         script.tone = effective_tone
+
     script.current_version_number += 1
 
     _create_version_snapshot(
@@ -930,6 +979,7 @@ def translate_script(
     )
     db.add(translated_script)
     db.flush()
+    _sync_script_scenes(db, script=translated_script)
 
     _create_version_snapshot(
         db,
@@ -956,3 +1006,23 @@ def translate_script(
     db.commit()
     db.refresh(translated_script)
     return _to_script_response(db, translated_script)
+
+
+def approve_script(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID | None,
+    script_id: uuid.UUID,
+    payload: ScriptApprovalRequest,
+) -> ScriptResponse:
+    """Approve or request changes on a script before video production."""
+    script = _get_script_in_workspace(db, workspace_id=workspace_id, script_id=script_id)
+    script.approval_status = payload.status
+    script.approved_by_user_id = user_id
+    script.approved_at = datetime.now(UTC)
+    script.approval_notes = payload.notes.strip() if payload.notes else None
+    script.status = "approved" if payload.status == "approved" else "changes_requested"
+    db.commit()
+    db.refresh(script)
+    return _to_script_response(db, script)

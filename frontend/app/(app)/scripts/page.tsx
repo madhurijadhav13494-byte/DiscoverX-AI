@@ -1,10 +1,10 @@
 import { ModulePage } from "@/components/ModulePage";
-import { ScriptStudioPanel } from "@/components/ScriptStudioPanel";
+import { ScriptStudio } from "./ScriptStudio";
 
 export default function ScriptsPage() {
   return (
     <ModulePage slug="scripts">
-      <ScriptStudioPanel />
+      <ScriptStudio />
     </ModulePage>
   );
 }
