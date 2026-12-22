@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0016_admin_audit_logs"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0017_orchestration_and_jobs"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -64,6 +64,9 @@ for mod in "${MODULES[@]}"; do
     exit 1
   fi
 done
+
+echo "Checking Overview Orchestration UI at ${FRONTEND_URL}/overview"
+curl -fsS "${FRONTEND_URL}/overview" | grep "orchestration-panel" >/dev/null
 
 echo "Checking Admin operations readiness UI at ${FRONTEND_URL}/admin"
 curl -fsS "${FRONTEND_URL}/admin" | grep "operations-readiness-panel" >/dev/null
@@ -613,6 +616,32 @@ curl -fsS "${API_URL}/api/v1/admin/errors" \
   -H "Authorization: Bearer ${owner_jwt}" >/dev/null
 curl -fsS "${API_URL}/api/v1/admin/audit-logs" \
   -H "Authorization: Bearer ${owner_jwt}" | grep '"admin.bootstrap"' >/dev/null
+
+echo "Checking AI Providers, Orchestration & Background Jobs flow at ${API_URL}"
+curl -fsS "${API_URL}/api/v1/ai-providers" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"deterministic"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/orchestration/agents" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"publishing"' >/dev/null
+
+wf_payload="$(curl -fsS -X POST "${API_URL}/api/v1/orchestration/workflows" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Idempotency-Key: smoke-wf-${SMOKE_SUFFIX}" \
+  -H "Content-Type: application/json" \
+  -d '{"topic":"Smoke Orchestration Pipeline","target_platforms":["youtube"],"require_publish_approval":true}')"
+wf_id="$(printf '%s' "${wf_payload}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+wf_job_id="$(printf '%s' "${wf_payload}" | python3 -c "import sys, json; print(json.load(sys.stdin)['background_job_id'])")"
+
+curl -fsS "${API_URL}/api/v1/orchestration/workflows/${wf_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"content_pipeline"' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/jobs/${wf_job_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"langgraph_orchestrator"' >/dev/null
 
 echo "Checking Data Export & Secure Account Deletion at ${API_URL}"
 curl -fsS "${API_URL}/api/v1/identity/me/export" \

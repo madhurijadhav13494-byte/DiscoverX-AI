@@ -13,6 +13,7 @@ from app.core.security import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core.telemetry import configure_telemetry
 from app.db.session import get_alembic_status
 from app.modules.admin.router import router as admin_router
+from app.modules.ai_providers.router import router as ai_providers_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.billing.router import router as billing_router
 from app.modules.content.router import router as content_router
@@ -21,7 +22,9 @@ from app.modules.discoveries.router import search_router as discoveries_search_r
 from app.modules.identity.auth_router import auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.tenant import TenantContextMiddleware
+from app.modules.jobs.router import router as jobs_router
 from app.modules.notifications.router import router as notifications_router
+from app.modules.orchestration.router import router as orchestration_router
 from app.modules.research.router import router as research_router
 from app.modules.social.router import posts_router, social_router
 from app.modules.sources.router import router as sources_router
@@ -119,6 +122,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(billing_router)
     application.include_router(notifications_router)
     application.include_router(admin_router)
+    application.include_router(ai_providers_router)
+    application.include_router(jobs_router)
+    application.include_router(orchestration_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

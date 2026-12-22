@@ -13,7 +13,9 @@ from app.modules.analytics import models as _analytics_models  # noqa: F401
 from app.modules.content import models as _content_models  # noqa: F401
 from app.modules.discoveries import models as _discoveries_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
+from app.modules.jobs import models as _jobs_models  # noqa: F401
 from app.modules.notifications import models as _notifications_models  # noqa: F401
+from app.modules.orchestration import models as _orchestration_models  # noqa: F401
 from app.modules.research import models as _research_models  # noqa: F401
 from app.modules.social import models as _social_models  # noqa: F401
 from app.modules.sources.models import Source
@@ -237,3 +239,26 @@ def send_scheduled_post_reminders(self: BaseJobTask, *, window_minutes: int = 60
     with session_factory() as db:
         sent = dispatch_due_scheduled_post_reminders(db, window_minutes=window_minutes)
         return {"reminders_sent": sent}
+
+
+@celery_app.task(name="app.worker.run_orchestration_workflow", base=BaseJobTask, bind=True)
+def run_orchestration_workflow_task(
+    self: BaseJobTask,
+    *,
+    workflow_run_id: str,
+) -> dict[str, Any]:
+    """Execute or resume a LangGraph orchestration workflow in the background worker."""
+    from app.modules.orchestration.service import execute_workflow_run
+
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        workflow = execute_workflow_run(db, workflow_run_id=uuid.UUID(workflow_run_id))
+        db.commit()
+        if workflow is None:
+            return {"status": "missing", "workflow_run_id": workflow_run_id}
+        return {
+            "status": workflow.status,
+            "workflow_run_id": str(workflow.id),
+            "completed_steps": workflow.completed_steps,
+            "total_cost_usd": workflow.total_cost_usd,
+        }

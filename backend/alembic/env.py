@@ -8,6 +8,8 @@ from app.db.base import Base
 from app.db.session import normalize_database_url
 from app.modules.discoveries import models as _discoveries_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
+from app.modules.jobs import models as _jobs_models  # noqa: F401
+from app.modules.orchestration import models as _orchestration_models  # noqa: F401
 from app.modules.research import models as _research_models  # noqa: F401
 from app.modules.sources import models as _sources_models  # noqa: F401
 from sqlalchemy import engine_from_config, pool
