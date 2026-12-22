@@ -5,134 +5,32 @@ import json
 import struct
 from typing import Any
 
-from app.core.errors import AppError
+from app.agents.video.nodes import (
+    LICENSED_STOCK_CATALOG,
+    TRANSITION_CYCLE,
+    plan_scenes_node,
+    select_media_assets_node,
+    synthesize_audio_subtitles_node,
+)
+from app.agents.video.nodes import select_licensed_asset as _select_licensed_asset
 from app.modules.content.models import Script
+
+__all__ = [
+    "ASPECT_RATIO_DIMENSIONS",
+    "LICENSED_STOCK_CATALOG",
+    "TRANSITION_CYCLE",
+    "_select_licensed_asset",
+    "build_mp4_bytes",
+    "plan_scenes_and_assets",
+    "synthesize_voiceover_and_subtitles",
+    "validate_rendered_outputs",
+]
 
 ASPECT_RATIO_DIMENSIONS: dict[str, tuple[int, int]] = {
     "16:9": (1920, 1080),
     "9:16": (1080, 1920),
     "1:1": (1080, 1080),
 }
-
-TRANSITION_CYCLE = ["crossfade", "slide_left", "cut", "dissolve"]
-
-LICENSED_STOCK_CATALOG: list[dict[str, Any]] = [
-    {
-        "external_asset_id": "pexels-tech-001",
-        "asset_type": "licensed_stock_video",
-        "source_provider": "pexels_cc0",
-        "title": "Developer workstation and neural network visualization",
-        "media_url": "https://assets.discoverx.ai/licensed/pexels-tech-001.mp4",
-        "license_type": "Pexels-Free-License",
-        "license_url": "https://www.pexels.com/license/",
-        "attribution": "Pexels Creator Studio (Licensed)",
-        "keywords": ("code", "developer", "runtime", "api", "terminal", "hook", "intro"),
-    },
-    {
-        "external_asset_id": "unsplash-arch-002",
-        "asset_type": "licensed_stock_image",
-        "source_provider": "unsplash_license",
-        "title": "Cloud architecture diagram and server rack",
-        "media_url": "https://assets.discoverx.ai/licensed/unsplash-arch-002.jpg",
-        "license_type": "Unsplash-License",
-        "license_url": "https://unsplash.com/license",
-        "attribution": "Unsplash Contributor (Licensed)",
-        "keywords": ("architecture", "cloud", "pipeline", "system", "scale", "model"),
-    },
-    {
-        "external_asset_id": "gen-img-003",
-        "asset_type": "approved_generated_image",
-        "source_provider": "discoverx_approved_gen",
-        "title": "Approved AI-generated editorial studio backdrop",
-        "media_url": "https://assets.discoverx.ai/approved-gen/gen-img-003.png",
-        "license_type": "DiscoverX-Approved-Gen-Commercial",
-        "license_url": "https://discoverx.ai/licenses/generated-assets",
-        "attribution": "DiscoverX Approved Image Generator",
-        "keywords": ("ai", "agent", "benchmark", "comparison", "future", "conclusion"),
-    },
-    {
-        "external_asset_id": "pexels-cta-004",
-        "asset_type": "licensed_stock_video",
-        "source_provider": "pexels_cc0",
-        "title": "Minimalist studio workspace call-to-action motion",
-        "media_url": "https://assets.discoverx.ai/licensed/pexels-cta-004.mp4",
-        "license_type": "Pexels-Free-License",
-        "license_url": "https://www.pexels.com/license/",
-        "attribution": "Pexels Creator Studio (Licensed)",
-        "keywords": ("subscribe", "cta", "action", "summary", "takeaway"),
-    },
-]
-
-
-def _format_srt_ts(seconds: int) -> str:
-    hrs = seconds // 3600
-    mins = (seconds % 3600) // 60
-    secs = seconds % 60
-    return f"{hrs:02d}:{mins:02d}:{secs:02d},000"
-
-
-def _format_vtt_ts(seconds: int) -> str:
-    hrs = seconds // 3600
-    mins = (seconds % 3600) // 60
-    secs = seconds % 60
-    return f"{hrs:02d}:{mins:02d}:{secs:02d}.000"
-
-
-def _select_licensed_asset(
-    scene_number: int,
-    visual_instructions: str,
-    title: str,
-    overrides_by_scene: dict[int, dict[str, Any]],
-) -> dict[str, Any]:
-    if scene_number in overrides_by_scene:
-        override = overrides_by_scene[scene_number]
-        if (
-            not override.get("is_licensed", False)
-            or not override.get("copyright_cleared", False)
-            or not override.get("approved_for_use", False)
-        ):
-            raise AppError(
-                f"Scene {scene_number} asset '{override.get('title')}' "
-                "is not licensed or copyright-cleared",
-                status_code=422,
-                code="UNLICENSED_MEDIA_REJECTED",
-            )
-        return {
-            "scene_number": scene_number,
-            "asset_type": override["asset_type"],
-            "source_provider": override["source_provider"],
-            "external_asset_id": f"override-{scene_number}",
-            "title": override["title"],
-            "media_url": override["media_url"],
-            "license_type": override["license_type"],
-            "license_url": None,
-            "attribution": "Workspace Licensed Override",
-            "is_licensed": True,
-            "copyright_cleared": True,
-            "approved_for_use": True,
-        }
-
-    haystack = f"{title} {visual_instructions}".lower()
-    best_match = LICENSED_STOCK_CATALOG[(scene_number - 1) % len(LICENSED_STOCK_CATALOG)]
-    for candidate in LICENSED_STOCK_CATALOG:
-        if any(kw in haystack for kw in candidate["keywords"]):
-            best_match = candidate
-            break
-
-    return {
-        "scene_number": scene_number,
-        "asset_type": best_match["asset_type"],
-        "source_provider": best_match["source_provider"],
-        "external_asset_id": best_match["external_asset_id"],
-        "title": best_match["title"],
-        "media_url": best_match["media_url"],
-        "license_type": best_match["license_type"],
-        "license_url": best_match["license_url"],
-        "attribution": best_match["attribution"],
-        "is_licensed": True,
-        "copyright_cleared": True,
-        "approved_for_use": True,
-    }
 
 
 def plan_scenes_and_assets(
@@ -141,61 +39,27 @@ def plan_scenes_and_assets(
     asset_overrides: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """Plan timed scenes from a script and select only licensed or approved assets."""
-    overrides_by_scene = {int(item["scene_number"]): item for item in (asset_overrides or [])}
-    raw_scenes = list(script.scenes or [])
-    if not raw_scenes:
-        raw_scenes = [
-            {
-                "scene_number": 1,
-                "title": "Hook & Introduction",
-                "narration": f"{script.hook} {script.introduction}".strip(),
-                "visual_instructions": script.visual_instructions or "Clean title card",
-                "duration_seconds": max(15, script.duration_seconds // 2),
-            },
-            {
-                "scene_number": 2,
-                "title": "Conclusion & Call to Action",
-                "narration": f"{script.conclusion} {script.call_to_action}".strip(),
-                "visual_instructions": "Summary and call to action overlay",
-                "duration_seconds": max(15, script.duration_seconds // 2),
-            },
-        ]
-
-    scene_plan: list[dict[str, Any]] = []
-    selected_assets: list[dict[str, Any]] = []
-    cursor = 0
-
-    for idx, raw in enumerate(raw_scenes, start=1):
-        scene_num = int(raw.get("scene_number") or idx)
-        duration = max(5, int(raw.get("duration_seconds") or 15))
-        title = str(raw.get("title") or f"Scene {scene_num}")
-        narration = str(raw.get("narration") or "")
-        visual = str(raw.get("visual_instructions") or "Studio B-roll")
-        transition = TRANSITION_CYCLE[(idx - 1) % len(TRANSITION_CYCLE)]
-
-        asset = _select_licensed_asset(scene_num, visual, title, overrides_by_scene)
-        selected_assets.append(asset)
-        scene_plan.append(
-            {
-                "scene_number": scene_num,
-                "title": title,
-                "narration": narration,
-                "visual_instructions": visual,
-                "duration_seconds": duration,
-                "start_time_seconds": cursor,
-                "end_time_seconds": cursor + duration,
-                "transition": transition,
-                "asset_type": asset["asset_type"],
-                "asset_title": asset["title"],
-                "asset_source_provider": asset["source_provider"],
-                "asset_license_type": asset["license_type"],
-                "asset_media_url": asset["media_url"],
-                "copyright_cleared": True,
-            }
-        )
-        cursor += duration
-
-    return scene_plan, selected_assets, cursor
+    state = plan_scenes_node(
+        {
+            "script_title": script.title,
+            "script_language": script.language,
+            "script_hook": script.hook,
+            "script_introduction": script.introduction,
+            "script_conclusion": script.conclusion,
+            "script_call_to_action": script.call_to_action,
+            "script_visual_instructions": script.visual_instructions,
+            "script_duration_seconds": script.duration_seconds,
+            "raw_scenes": list(script.scenes or []),
+            "asset_overrides": list(asset_overrides or []),
+            "branding_config": {},
+        }
+    )
+    state = select_media_assets_node(state)
+    return (
+        list(state.get("scene_plan") or []),
+        list(state.get("selected_assets") or []),
+        int(state.get("total_duration_seconds") or 0),
+    )
 
 
 def synthesize_voiceover_and_subtitles(
@@ -204,62 +68,17 @@ def synthesize_voiceover_and_subtitles(
     branding: dict[str, Any],
 ) -> tuple[dict[str, Any], str, str]:
     """Generate TTS voiceover metadata and timed SRT/WebVTT subtitle tracks."""
-    segments: list[dict[str, Any]] = []
-    srt_lines: list[str] = []
-    vtt_lines: list[str] = ["WEBVTT", ""]
-    total_words = 0
-
-    for idx, scene in enumerate(scene_plan, start=1):
-        text = str(scene.get("narration") or scene.get("title") or "").strip()
-        words = len(text.split())
-        total_words += words
-        start_s = int(scene["start_time_seconds"])
-        end_s = int(scene["end_time_seconds"])
-
-        segments.append(
-            {
-                "scene_number": scene["scene_number"],
-                "start_time_seconds": start_s,
-                "end_time_seconds": end_s,
-                "word_count": words,
-                "text": text,
-            }
-        )
-        srt_lines.extend(
-            [
-                str(idx),
-                f"{_format_srt_ts(start_s)} --> {_format_srt_ts(end_s)}",
-                text,
-                "",
-            ]
-        )
-        vtt_lines.extend(
-            [
-                f"{_format_vtt_ts(start_s)} --> {_format_vtt_ts(end_s)}",
-                text,
-                "",
-            ]
-        )
-
-    total_duration = scene_plan[-1]["end_time_seconds"] if scene_plan else 0
-    voiceover_metadata = {
-        "voice_profile": branding.get("voice_profile", "neural-en-studio"),
-        "voiceover_volume": int(branding.get("voiceover_volume", 100)),
-        "voiceover_speed": float(branding.get("voiceover_speed", 1.0)),
-        "language": script.language if script is not None else "en",
-        "duration_seconds": total_duration,
-        "word_count": total_words,
-        "audio_codec": "aac",
-        "sample_rate_hz": 44100,
-        "background_audio_enabled": bool(branding.get("include_background_audio", True)),
-        "background_audio_track": branding.get("background_audio_track", "ambient-tech-pulse-cc0"),
-        "background_audio_volume": int(branding.get("background_audio_volume", 35)),
-        "segments": segments,
-    }
+    state = synthesize_audio_subtitles_node(
+        {
+            "script_language": script.language if script is not None else "en",
+            "scene_plan": list(scene_plan),
+            "branding_config": dict(branding),
+        }
+    )
     return (
-        voiceover_metadata,
-        "\n".join(srt_lines).strip() + "\n",
-        "\n".join(vtt_lines).strip() + "\n",
+        dict(state.get("voiceover_metadata") or {}),
+        str(state.get("subtitles_srt") or ""),
+        str(state.get("subtitles_vtt") or ""),
     )
 
 

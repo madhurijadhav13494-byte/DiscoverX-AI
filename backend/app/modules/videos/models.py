@@ -107,3 +107,75 @@ class VideoAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     approved_for_use: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     video_job: Mapped[VideoJob] = relationship(back_populates="assets")
+
+
+class MediaAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Normalized media asset record (stock video/image, generated image, or audio track)."""
+
+    __tablename__ = "media_assets"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    video_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("video_jobs.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    scene_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    asset_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_asset_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    media_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    license_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    license_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    attribution: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    is_licensed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    copyright_cleared: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    approved_for_use: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class GeneratedVideo(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Rendered MP4 video output produced by a VideoJob."""
+
+    __tablename__ = "generated_videos"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    video_job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("video_jobs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    script_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("scripts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    aspect_ratio: Mapped[str] = mapped_column(String(16), nullable=False)
+    width: Mapped[int] = mapped_column(Integer, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    filename: Mapped[str] = mapped_column(String(256), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    codec: Mapped[str] = mapped_column(String(64), nullable=False, default="h264/aac")
+    content_type: Mapped[str] = mapped_column(String(64), nullable=False, default="video/mp4")
+    validation_status: Mapped[str] = mapped_column(String(32), nullable=False, default="passed")
+    render_provider: Mapped[str] = mapped_column(String(32), nullable=False, default="template")
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)

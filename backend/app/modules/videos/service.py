@@ -23,7 +23,7 @@ from app.modules.billing.service import (
     record_ai_usage,
 )
 from app.modules.content.models import Script
-from app.modules.videos.models import VideoAsset, VideoJob
+from app.modules.videos.models import GeneratedVideo, MediaAsset, VideoAsset, VideoJob
 from app.modules.videos.renderer import (
     LICENSED_STOCK_CATALOG,
     _select_licensed_asset,
@@ -246,6 +246,13 @@ def enqueue_video_job(
                 **asset_data,
             )
         )
+        db.add(
+            MediaAsset(
+                workspace_id=workspace_id,
+                video_job_id=job.id,
+                **asset_data,
+            )
+        )
     db.commit()
     return _to_job_response(_get_job_for_workspace(db, workspace_id=workspace_id, job_id=job.id))
 
@@ -369,6 +376,27 @@ def execute_video_job(
     job.status = "completed" if passed else "failed"
     job.completed_at = datetime.now(UTC)
     if passed:
+        for meta in outputs_meta:
+            db.add(
+                GeneratedVideo(
+                    workspace_id=job.workspace_id,
+                    video_job_id=job.id,
+                    script_id=job.script_id,
+                    title=job.title,
+                    aspect_ratio=str(meta["aspect_ratio"]),
+                    width=int(meta["width"]),
+                    height=int(meta["height"]),
+                    duration_seconds=int(meta["duration_seconds"]),
+                    storage_key=str(meta["storage_key"]),
+                    filename=str(meta["filename"]),
+                    size_bytes=int(meta["size_bytes"]),
+                    sha256=str(meta["sha256"]),
+                    codec=str(meta["codec"]),
+                    content_type=str(meta["content_type"]),
+                    validation_status="passed",
+                    render_provider=job.render_provider,
+                )
+            )
         op_type = (
             "video_generation_generative_ai"
             if job.render_provider == "generative_ai"
