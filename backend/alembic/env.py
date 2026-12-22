@@ -3,6 +3,7 @@ from __future__ import annotations
 from logging.config import fileConfig
 
 from alembic import context
+from app.agents import models as _agent_models  # noqa: F401
 from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import normalize_database_url

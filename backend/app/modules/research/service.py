@@ -11,6 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
+from app.agents.observability import record_provider_usage
+from app.agents.research import run_research_graph
 from app.core.config import Settings, get_settings
 from app.core.errors import ConflictError, NotFoundError
 from app.db.session import get_session_factory
@@ -20,7 +22,12 @@ from app.modules.billing.service import (
     record_ai_usage,
 )
 from app.modules.discoveries.models import AgentRun
-from app.modules.research.models import ResearchJob, ResearchReport
+from app.modules.research.models import (
+    ResearchClaim,
+    ResearchJob,
+    ResearchReport,
+    ResearchSource,
+)
 from app.modules.research.schemas import (
     FollowUpResearchRequest,
     ResearchJobStatusResponse,
@@ -403,7 +410,9 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
     )
     if job is None:
         return None
-    if job.status == "completed" and job.report is not None:
+    if job.status in {"completed", "cancelled"} and (
+        job.report is not None or job.status == "cancelled"
+    ):
         return job
 
     started_at = datetime.now(UTC)
@@ -436,110 +445,48 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
             ).all()
             articles_by_id = {a.id: a for a in articles}
 
-        sources, claims, unverified_claims, source_texts = _build_sources_and_claims(
-            event,
-            list(event.attributions),
-            articles_by_id,
-            job.focus_prompt,
+        related_events = list(
+            db.scalars(
+                select(DiscoveryEvent)
+                .where(
+                    DiscoveryEvent.workspace_id == job.workspace_id,
+                    DiscoveryEvent.id != event.id,
+                )
+                .order_by(DiscoveryEvent.importance_score.desc())
+                .limit(3)
+            ).all()
         )
 
-        # Compare related technologies from existing workspace discoveries
-        related_events = db.scalars(
-            select(DiscoveryEvent)
-            .where(
-                DiscoveryEvent.workspace_id == job.workspace_id,
-                DiscoveryEvent.id != event.id,
-            )
-            .order_by(DiscoveryEvent.importance_score.desc())
-            .limit(3)
-        ).all()
-
-        comparisons: list[dict[str, Any]] = [
-            {
-                "name": rel.title,
-                "category": rel.primary_category,
-                "relationship": (
-                    "Same primary category"
-                    if rel.primary_category == event.primary_category
-                    else "Adjacent technology signal"
-                ),
-                "key_differences": [
-                    f"Importance score: {rel.importance_score:.1f} vs {event.importance_score:.1f}",
-                    f"Source count: {rel.source_count} vs {event.source_count}",
-                ],
-                "reference_discovery_id": str(rel.id),
-            }
-            for rel in related_events
-        ]
-
-        architecture = _extract_architecture_detail(source_texts)
-        entities_label = ", ".join(event.entities[:5]) if event.entities else event.primary_category
-        focus_suffix = f" (Focus: {job.focus_prompt})" if job.focus_prompt else ""
-
-        overview = (
-            f"Verified research brief for '{event.title}' in {event.primary_category}"
-            f"{focus_suffix}. Synthesized from {len(sources)} collected source(s)."
-        )
-        what_happened = event.summary or f"{event.title} was recorded in the discovery feed."
-        why_it_matters = (
-            f"Relevant to {entities_label} practitioners; carries an importance score of "
-            f"{event.importance_score:.1f} and content opportunity score of "
-            f"{event.content_opportunity_score:.1f}."
-        )
-        how_it_works = (
-            source_texts[0][:500]
-            if source_texts
-            else "Operational details are limited to the primary discovery summary."
+        graph_state = run_research_graph(
+            event=event,
+            attributions=list(event.attributions),
+            articles_by_id=articles_by_id,
+            related_events=related_events,
+            focus_prompt=job.focus_prompt,
+            model_name=job.model_name,
         )
 
-        features = [
-            f"Category focus: {event.primary_category}",
-            *[f"Tracked entity: {ent}" for ent in event.entities[:3]],
-        ]
-        advantages = [
-            (
-                f"Corroborated across {event.source_count} source(s) and "
-                f"{event.article_count} article(s)."
-            ),
-            f"High content opportunity signal ({event.content_opportunity_score:.1f}/100).",
-        ]
-        limitations = [
-            (
-                "Architecture details not disclosed in collected sources."
-                if architecture is None
-                else "Architecture notes are derived solely from available announcement text."
-            ),
-            (
-                "Single-source claims remain marked unverified until independent corroboration."
-                if len(sources) < 2
-                else "External benchmark reproducibility not independently executed."
-            ),
-        ]
-        use_cases = [
-            f"Technical evaluation for {event.primary_category} workflows",
-            "Editorial briefing and developer ecosystem tracking",
-        ]
-        developer_opportunities = [
-            f"Build tutorials or integration guides around {entities_label}.",
-            "Monitor follow-up documentation releases for verified benchmarks.",
-        ]
+        payload = graph_state["report_payload"]
+        sources = payload["sources"]
+        claims = payload["claims"]
+        unverified_claims = payload["unverified_claims"]
 
         report = ResearchReport(
             workspace_id=job.workspace_id,
             research_job_id=job.id,
             discovery_event_id=event.id,
-            title=f"Research Report: {event.title}",
-            overview=overview,
-            what_happened=what_happened,
-            why_it_matters=why_it_matters,
-            how_it_works=how_it_works,
-            architecture=architecture,
-            features=features,
-            advantages=advantages,
-            limitations=limitations,
-            use_cases=use_cases,
-            comparisons=comparisons,
-            developer_opportunities=developer_opportunities,
+            title=payload["title"],
+            overview=payload["overview"],
+            what_happened=payload["what_happened"],
+            why_it_matters=payload["why_it_matters"],
+            how_it_works=payload["how_it_works"],
+            architecture=payload["architecture"],
+            features=payload["features"],
+            advantages=payload["advantages"],
+            limitations=payload["limitations"],
+            use_cases=payload["use_cases"],
+            comparisons=payload["comparisons"],
+            developer_opportunities=payload["developer_opportunities"],
             sources=sources,
             claims=claims,
             unverified_claims=unverified_claims,
@@ -547,12 +494,55 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
         db.add(report)
         db.flush()
 
-        input_tokens = _estimate_tokens(" ".join(source_texts) + " " + event.title)
-        output_tokens = _estimate_tokens(
-            overview + " " + what_happened + " " + why_it_matters + " " + how_it_works
-        )
-        total_tokens = input_tokens + output_tokens
-        cost_usd = _estimate_cost_usd(input_tokens, output_tokens)
+        source_ids: list[str] = []
+        for src in sources:
+            src_row = ResearchSource(
+                workspace_id=job.workspace_id,
+                research_report_id=report.id,
+                research_job_id=job.id,
+                discovery_event_id=event.id,
+                url=src.get("url") or "",
+                title=src.get("title") or "",
+                publisher=src.get("publisher") or "",
+                source_type=src.get("source_type") or "reference",
+                verification_status=src.get("verification_status") or "unverified",
+                credibility_score=0.9 if src.get("verification_status") == "verified" else 0.5,
+                snippet=event.summary[:280] if event.summary else "",
+                published_at=None,
+            )
+            db.add(src_row)
+            db.flush()
+            source_ids.append(str(src_row.id))
+
+        for claim in claims:
+            claim_status = claim.get("verification_status") or "unverified"
+            db.add(
+                ResearchClaim(
+                    workspace_id=job.workspace_id,
+                    research_report_id=report.id,
+                    research_job_id=job.id,
+                    discovery_event_id=event.id,
+                    claim_text=claim.get("statement") or "",
+                    verification_status=claim_status,
+                    confidence=0.9 if claim_status == "verified" else 0.5,
+                    supporting_source_ids=source_ids if claim.get("citations") else [],
+                    evidence_summary=claim.get("confidence_note") or "",
+                    is_verified=claim_status == "verified",
+                )
+            )
+
+        input_tokens = int(graph_state.get("input_tokens") or 0)
+        output_tokens = int(graph_state.get("output_tokens") or 0)
+        total_tokens = int(graph_state.get("total_tokens") or (input_tokens + output_tokens))
+        cost_usd = float(graph_state.get("estimated_cost_usd") or 0.0)
+        tools_used = list(graph_state.get("tools_used") or RESEARCH_TOOLS)
+        steps_taken = int(graph_state.get("steps_taken") or len(tools_used))
+        model_used = str(graph_state.get("model_used") or job.model_name)
+        provider_name = str(graph_state.get("provider_name") or "internal")
+        retries = int(graph_state.get("retries") or 0)
+        failures = int(graph_state.get("failures") or 0)
+        fallback_used = bool(graph_state.get("fallback_used") or False)
+        attempts = list(graph_state.get("attempts") or [])
         completed_at = datetime.now(UTC)
         duration_ms = max(1, int((time.monotonic() - t0) * 1000))
 
@@ -561,7 +551,7 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
             discovery_event_id=event.id,
             agent_name="research_agent",
             status="completed",
-            model_name=job.model_name,
+            model_name=model_used,
             input_payload={
                 "research_job_id": str(job.id),
                 "focus_prompt": job.focus_prompt,
@@ -571,9 +561,9 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
                 "claims_count": len(claims),
                 "unverified_claims_count": len(unverified_claims),
             },
-            tools_used=list(RESEARCH_TOOLS),
+            tools_used=tools_used,
             max_steps=job.max_steps,
-            steps_taken=len(RESEARCH_TOOLS),
+            steps_taken=steps_taken,
             max_tokens=job.max_tokens,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
@@ -588,14 +578,35 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
 
         job.agent_run_id = agent_run.id
         job.status = "completed"
-        job.tools_used = list(RESEARCH_TOOLS)
-        job.steps_taken = len(RESEARCH_TOOLS)
+        job.model_name = model_used
+        job.tools_used = tools_used
+        job.steps_taken = steps_taken
         job.input_tokens = input_tokens
         job.output_tokens = output_tokens
         job.total_tokens = total_tokens
         job.estimated_cost_usd = cost_usd
         job.duration_ms = duration_ms
         job.completed_at = completed_at
+
+        record_provider_usage(
+            db,
+            workspace_id=job.workspace_id,
+            research_job_id=job.id,
+            agent_run_id=agent_run.id,
+            agent_name="research_agent",
+            provider=provider_name,
+            model_name=model_used,
+            status="completed",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            estimated_cost_usd=cost_usd,
+            retries=retries,
+            failures=failures,
+            fallback_used=fallback_used,
+            duration_ms=duration_ms,
+            metadata_json={"attempts": attempts, "tools_used": tools_used},
+            commit=False,
+        )
 
         op_type = "research_followup" if job.parent_job_id is not None else "research_report"
         record_ai_usage(
@@ -604,7 +615,7 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
             user_id=job.requested_by_user_id,
             operation_type=op_type,
             resource_id=str(job.id),
-            model_name=job.model_name,
+            model_name=model_used,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             credits_charged=OPERATION_CREDIT_COSTS[op_type],
@@ -632,10 +643,25 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
         db.rollback()
         failed_job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
         if failed_job is not None:
+            duration_ms = max(1, int((time.monotonic() - t0) * 1000))
             failed_job.status = "failed"
             failed_job.error_message = str(exc)
             failed_job.completed_at = datetime.now(UTC)
-            failed_job.duration_ms = max(1, int((time.monotonic() - t0) * 1000))
+            failed_job.duration_ms = duration_ms
+            record_provider_usage(
+                db,
+                workspace_id=failed_job.workspace_id,
+                research_job_id=failed_job.id,
+                agent_name="research_agent",
+                provider="openrouter",
+                model_name=failed_job.model_name,
+                status="failed",
+                retries=0,
+                failures=1,
+                duration_ms=duration_ms,
+                error_message=str(exc),
+                commit=False,
+            )
             db.commit()
             db.refresh(failed_job)
         return failed_job
@@ -700,3 +726,63 @@ def get_research_report(
     if job.report is None:
         raise ConflictError(f"Research report is not ready (job status: {job.status})")
     return ResearchReportResponse.model_validate(job.report)
+
+
+def approve_research_report(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID | None,
+    job_id: uuid.UUID,
+    decision: str = "approved",
+    notes: str | None = None,
+) -> ResearchReportResponse:
+    """Approve, reject, or request changes on a completed research report."""
+    job = db.scalar(
+        select(ResearchJob)
+        .options(selectinload(ResearchJob.report))
+        .where(
+            ResearchJob.id == job_id,
+            ResearchJob.workspace_id == workspace_id,
+        )
+    )
+    if job is None:
+        raise NotFoundError("Research job not found")
+    if job.report is None:
+        raise ConflictError(f"Research report is not ready (job status: {job.status})")
+
+    job.report.approval_status = decision
+    job.report.approved_by_user_id = user_id
+    job.report.approved_at = datetime.now(UTC)
+    job.report.approval_notes = notes
+    db.commit()
+    db.refresh(job.report)
+    return ResearchReportResponse.model_validate(job.report)
+
+
+def cancel_research_job(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    job_id: uuid.UUID,
+) -> ResearchJobStatusResponse:
+    """Cancel a queued or running research job."""
+    job = db.scalar(
+        select(ResearchJob)
+        .options(selectinload(ResearchJob.report))
+        .where(
+            ResearchJob.id == job_id,
+            ResearchJob.workspace_id == workspace_id,
+        )
+    )
+    if job is None:
+        raise NotFoundError("Research job not found")
+    if job.status in {"completed", "failed", "cancelled"}:
+        raise ConflictError(f"Cannot cancel research job in status '{job.status}'")
+
+    job.status = "cancelled"
+    job.completed_at = datetime.now(UTC)
+    job.error_message = "Cancelled by user"
+    db.commit()
+    db.refresh(job)
+    return _to_job_status_response(job)

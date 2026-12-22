@@ -71,6 +71,15 @@ class Settings(BaseSettings):
     embedding_model_name: str = Field(default="all-MiniLM-L6-v2", min_length=1)
     embedding_use_sentence_transformers: bool = False
 
+    openrouter_api_key: str | None = None
+    openrouter_base_url: str = Field(default="https://openrouter.ai/api/v1", min_length=1)
+    ai_default_model: str = Field(default="openai/gpt-4o-mini", min_length=1)
+    ai_fallback_models: list[str] = Field(
+        default_factory=lambda: ["anthropic/claude-3.5-haiku", "google/gemini-2.0-flash-001"]
+    )
+    ai_request_timeout_seconds: float = Field(default=30.0, gt=0.0, le=300.0)
+    ai_max_retries: int = Field(default=2, ge=0, le=5)
+
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: str) -> str:

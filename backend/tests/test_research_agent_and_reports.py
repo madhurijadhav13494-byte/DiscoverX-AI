@@ -219,3 +219,84 @@ async def test_research_never_fabricates_dates_and_records_failures(
         assert failed is not None
         assert failed.status == "failed"
         assert failed.error_message is not None
+
+
+@pytest.mark.anyio
+async def test_research_get_approve_cancel_and_observability(
+    async_client: httpx.AsyncClient,
+    owner_auth_headers: dict[str, str],
+    seeded_db: tuple[sessionmaker[Session], dict[str, object]],
+) -> None:
+    from app.agents.models import ProviderUsage
+    from sqlalchemy import select
+
+    disc_id = await _seed_discovery(
+        async_client,
+        owner_auth_headers,
+        title="OpenRouter Research Verification",
+        summary="OpenRouter Research Verification uses a multi-step LangGraph runtime.",
+    )
+    start_resp = await async_client.post(
+        "/api/v1/research",
+        headers=owner_auth_headers,
+        json={"discovery_event_id": disc_id, "model_name": "openai/gpt-4o-mini"},
+    )
+    assert start_resp.status_code == 202
+    job_id = start_resp.json()["id"]
+
+    # GET /api/v1/research/{id}
+    detail_resp = await async_client.get(
+        f"/api/v1/research/{job_id}",
+        headers=owner_auth_headers,
+    )
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["id"] == job_id
+
+    # POST /api/v1/research/{id}/report/approve
+    approve_resp = await async_client.post(
+        f"/api/v1/research/{job_id}/report/approve",
+        headers=owner_auth_headers,
+        json={"decision": "approved", "notes": "Verified citations look solid."},
+    )
+    assert approve_resp.status_code == 200
+    approved = approve_resp.json()
+    assert approved["approval_status"] == "approved"
+    assert approved["approval_notes"] == "Verified citations look solid."
+    assert approved["approved_at"] is not None
+
+    # Cannot cancel an already completed job
+    cancel_completed = await async_client.post(
+        f"/api/v1/research/{job_id}/cancel",
+        headers=owner_auth_headers,
+    )
+    assert cancel_completed.status_code == 409
+
+    # Queued job can be cancelled and provider_usage was recorded for completed job
+    session_factory, seed_info = seeded_db
+    ws_id = seed_info["workspace_primary_id"]
+    assert isinstance(ws_id, uuid.UUID)
+    with session_factory() as db:
+        usage_rows = db.scalars(
+            select(ProviderUsage).where(ProviderUsage.research_job_id == uuid.UUID(job_id))
+        ).all()
+        assert len(usage_rows) >= 1
+        assert usage_rows[0].status == "completed"
+        assert usage_rows[0].total_tokens > 0
+
+        queued_job = ResearchJob(
+            workspace_id=ws_id,
+            discovery_event_id=uuid.UUID(disc_id),
+            status="queued",
+            model_name="research-verifier-v1",
+        )
+        db.add(queued_job)
+        db.commit()
+        db.refresh(queued_job)
+        queued_job_id = str(queued_job.id)
+
+    cancel_resp = await async_client.post(
+        f"/api/v1/research/{queued_job_id}/cancel",
+        headers=owner_auth_headers,
+    )
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["status"] == "cancelled"

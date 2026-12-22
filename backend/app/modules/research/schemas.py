@@ -76,7 +76,7 @@ class ResearchJobStatusResponse(BaseModel):
     discovery_event_id: uuid.UUID
     parent_job_id: uuid.UUID | None = None
     agent_run_id: uuid.UUID | None = None
-    status: Literal["queued", "running", "completed", "failed"]
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
     focus_prompt: str | None = None
     model_name: str
     tools_used: list[str] = Field(default_factory=list)
@@ -119,5 +119,16 @@ class ResearchReportResponse(BaseModel):
     sources: list[ResearchSourceItem] = Field(default_factory=list)
     claims: list[ResearchClaimItem] = Field(default_factory=list)
     unverified_claims: list[ResearchClaimItem] = Field(default_factory=list)
+    approval_status: Literal["pending", "approved", "rejected", "changes_requested"] = "pending"
+    approved_by_user_id: uuid.UUID | None = None
+    approved_at: datetime | None = None
+    approval_notes: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class ResearchReportApprovalRequest(BaseModel):
+    """Payload to approve, reject, or request changes on a research report."""
+
+    decision: Literal["approved", "rejected", "changes_requested"] = "approved"
+    notes: str | None = Field(default=None, max_length=1000)

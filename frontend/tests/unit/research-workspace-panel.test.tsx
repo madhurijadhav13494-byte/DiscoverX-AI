@@ -149,6 +149,14 @@ describe("ResearchWorkspacePanel", () => {
     await waitFor(() => {
       expect(screen.getByTestId("research-report-view")).toBeTruthy();
     });
+    expect(screen.getByTestId("research-studio-three-column")).toBeTruthy();
+    expect(screen.getByTestId("research-studio-col-jobs")).toBeTruthy();
+    expect(screen.getByTestId("research-studio-col-report")).toBeTruthy();
+    expect(screen.getByTestId("research-studio-col-citations")).toBeTruthy();
+    expect(screen.getByTestId("research-approval-status").textContent).toContain("pending");
+    expect(screen.getByTestId("research-approve-btn")).toBeTruthy();
+    expect(screen.getByTestId("research-observability-card")).toBeTruthy();
+    expect(screen.getByTestId("research-sources-list")).toBeTruthy();
     expect(screen.getByTestId("research-job-status-job-1").textContent).toContain("completed");
     expect(screen.getByTestId("research-claim-verified_fact")).toBeTruthy();
     expect(screen.getByTestId("research-claim-uncertain")).toBeTruthy();

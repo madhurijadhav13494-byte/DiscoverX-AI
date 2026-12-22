@@ -26,8 +26,13 @@ test("research page is reachable from sidebar and renders research workspace con
   // Navigate to /research via sidebar menu
   await page.getByTestId("nav-link-research").click();
   await expect(page.getByTestId("research-workspace-panel")).toBeVisible();
+  await expect(page.getByTestId("research-studio-three-column")).toBeVisible();
+  await expect(page.getByTestId("research-studio-col-jobs")).toBeVisible();
+  await expect(page.getByTestId("research-studio-col-report")).toBeVisible();
+  await expect(page.getByTestId("research-studio-col-citations")).toBeVisible();
   await expect(page.getByTestId("research-start-form")).toBeVisible();
   await expect(page.getByTestId("research-discovery-select")).toBeVisible();
+  await expect(page.getByTestId("research-model-select")).toBeVisible();
   await expect(page.getByTestId("research-focus-input")).toBeVisible();
   await expect(page.getByTestId("research-start-btn")).toBeVisible();
   await expect(page.getByTestId("research-jobs-list")).toBeVisible();
