@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.errors import BadRequestError
 from app.db.session import get_db
+from app.modules.billing.credits import get_usage_summary
 from app.modules.billing.schemas import (
     BillingCheckoutRequest,
     BillingInvoiceResponse,
@@ -24,15 +25,13 @@ from app.modules.billing.schemas import (
 from app.modules.billing.service import (
     checkout_subscription,
     get_subscription_summary,
-    get_usage_summary,
     list_invoices,
     list_notifications,
     list_plans,
-    process_payment_webhook,
     recover_failed_payment,
     upgrade_subscription,
-    verify_webhook_signature,
 )
+from app.modules.billing.webhooks import process_payment_webhook, verify_webhook_signature
 from app.modules.identity.dependencies import get_workspace_context, require_roles
 from app.modules.identity.schemas import AuthContext
 
@@ -40,9 +39,11 @@ router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
 
 
 @router.get("/plans", response_model=list[BillingPlanResponse])
-def get_billing_plans_endpoint() -> list[BillingPlanResponse]:
+def get_billing_plans_endpoint(
+    db: Annotated[Session, Depends(get_db)],
+) -> list[BillingPlanResponse]:
     """List available subscription plans (Free, Creator, Pro, Agency) with pricing and credits."""
-    return list_plans()
+    return list_plans(db)
 
 
 @router.get("/subscription", response_model=BillingSubscriptionResponse)

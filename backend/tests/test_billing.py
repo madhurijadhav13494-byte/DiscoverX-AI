@@ -229,3 +229,23 @@ async def test_billing_credit_enforcement_and_usage_recording(
     assert len(usage["records"]) == 1
     assert usage["records"][0]["operation_type"] == "script_generation"
     assert usage["records"][0]["credits_charged"] == 10
+
+    # Verify billing_plans, billing_payments, and billing_usage_transactions rows exist
+    from app.modules.billing.models import BillingPayment, BillingPlan, BillingUsageTransaction
+
+    with session_factory() as db:
+        plans = db.query(BillingPlan).order_by(BillingPlan.sort_order.asc()).all()
+        plan_ids = [p.id for p in plans]
+        assert plan_ids == ["free", "creator", "pro", "agency"]
+
+        payments = db.query(BillingPayment).filter_by(workspace_id=ws_id).all()
+        assert len(payments) >= 1
+        assert payments[0].status == "succeeded"
+        assert payments[0].amount_cents == 2900
+
+        txs = db.query(BillingUsageTransaction).filter_by(workspace_id=ws_id).all()
+        assert len(txs) == 1
+        assert txs[0].transaction_type == "debit"
+        assert txs[0].operation_type == "script_generation"
+        assert txs[0].credits_delta == -10
+        assert txs[0].balance_after == 990
