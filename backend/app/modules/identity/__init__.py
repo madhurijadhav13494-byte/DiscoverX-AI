@@ -30,6 +30,8 @@ from app.modules.identity.tenant import (
     require_workspace_scope,
     scope_query_to_workspace,
 )
+from app.modules.identity.users import users_router
+from app.modules.identity.workspaces import workspaces_router
 
 __all__ = [
     "AuthToken",
@@ -55,5 +57,7 @@ __all__ = [
     "require_workspace_scope",
     "scope_query_to_workspace",
     "seed_default_roles",
+    "users_router",
     "verify_password",
+    "workspaces_router",
 ]

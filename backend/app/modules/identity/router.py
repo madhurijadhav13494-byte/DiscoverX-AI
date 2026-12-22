@@ -38,6 +38,7 @@ from app.modules.identity.schemas import (
     PreferencesUpdateRequest,
     ProfileUpdateRequest,
     RevokeSessionResponse,
+    UserPreferencesResponse,
     UserSessionSummary,
     WorkspaceCreateRequest,
     WorkspaceInvitationSummary,
@@ -53,8 +54,11 @@ from app.modules.identity.security import (
     seed_default_roles,
 )
 from app.modules.identity.service import (
+    apply_preferences_update,
+    apply_profile_update,
     build_account_data_export,
     build_identity_me_response,
+    build_user_preferences_response,
     build_workspace_summary,
     create_workspace_with_owner,
     delete_user_account_and_content,
@@ -98,15 +102,7 @@ def update_profile(
     db: Annotated[Session, Depends(get_db)],
 ) -> IdentityMeResponse:
     """Update the authenticated user's profile fields."""
-    if payload.full_name is not None:
-        user.full_name = payload.full_name
-    if payload.bio is not None:
-        user.bio = payload.bio.strip()
-    if payload.timezone is not None:
-        user.timezone = payload.timezone
-
-    db.commit()
-    db.refresh(user)
+    user = apply_profile_update(db, user, payload)
 
     workspace_id = getattr(request.state, "workspace_id", None) or getattr(
         request.state, "token_workspace_id", None
@@ -120,6 +116,14 @@ def update_profile(
     )
 
 
+@router.get("/me/preferences", response_model=UserPreferencesResponse)
+def read_preferences(
+    user: Annotated[User, Depends(get_current_user)],
+) -> UserPreferencesResponse:
+    """Return the authenticated user's preferences."""
+    return build_user_preferences_response(user)
+
+
 @router.patch("/me/preferences", response_model=IdentityMeResponse)
 def update_preferences(
     payload: PreferencesUpdateRequest,
@@ -128,29 +132,7 @@ def update_preferences(
     db: Annotated[Session, Depends(get_db)],
 ) -> IdentityMeResponse:
     """Update and persist validated user preferences."""
-    current_prefs = dict(user.preferences) if isinstance(user.preferences, dict) else {}
-    if payload.theme is not None:
-        current_prefs["theme"] = payload.theme
-    if payload.email_notifications is not None:
-        current_prefs["email_notifications"] = payload.email_notifications
-    if payload.digest_frequency is not None:
-        current_prefs["digest_frequency"] = payload.digest_frequency
-    if payload.default_workspace_id is not None:
-        membership = db.scalar(
-            select(WorkspaceMember).where(
-                WorkspaceMember.workspace_id == payload.default_workspace_id,
-                WorkspaceMember.user_id == user.id,
-                WorkspaceMember.deleted_at.is_(None),
-                WorkspaceMember.status == "active",
-            )
-        )
-        if membership is None:
-            raise AuthorizationError("Default workspace must be an active membership")
-        current_prefs["default_workspace_id"] = str(payload.default_workspace_id)
-
-    user.preferences = current_prefs
-    db.commit()
-    db.refresh(user)
+    user = apply_preferences_update(db, user, payload)
 
     workspace_id = getattr(request.state, "workspace_id", None) or getattr(
         request.state, "token_workspace_id", None

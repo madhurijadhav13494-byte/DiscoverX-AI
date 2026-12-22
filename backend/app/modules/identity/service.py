@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.errors import AuthorizationError
 from app.modules.identity.models import (
     AuthToken,
     Role,
@@ -21,6 +22,9 @@ from app.modules.identity.models import (
 from app.modules.identity.schemas import (
     AccountDataExport,
     IdentityMeResponse,
+    PreferencesUpdateRequest,
+    ProfileUpdateRequest,
+    UserPreferencesResponse,
     WorkspaceSummary,
 )
 from app.modules.identity.security import seed_default_roles
@@ -164,6 +168,77 @@ def build_identity_me_response(
         subscription_plan=subscription_plan,
         subscription_status=subscription_status,
         entitled_features=entitled_features,
+    )
+
+
+def apply_profile_update(db: Session, user: User, payload: ProfileUpdateRequest) -> User:
+    """Apply validated profile updates to the user record and commit."""
+    if payload.full_name is not None:
+        user.full_name = payload.full_name
+    if payload.bio is not None:
+        user.bio = payload.bio.strip()
+    if payload.timezone is not None:
+        user.timezone = payload.timezone
+
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def apply_preferences_update(db: Session, user: User, payload: PreferencesUpdateRequest) -> User:
+    """Validate and persist user preferences updates and commit."""
+    current_prefs = dict(user.preferences) if isinstance(user.preferences, dict) else {}
+    if payload.theme is not None:
+        current_prefs["theme"] = payload.theme
+    if payload.email_notifications is not None:
+        current_prefs["email_notifications"] = payload.email_notifications
+    if payload.digest_frequency is not None:
+        current_prefs["digest_frequency"] = payload.digest_frequency
+    if payload.default_workspace_id is not None:
+        membership = db.scalar(
+            select(WorkspaceMember).where(
+                WorkspaceMember.workspace_id == payload.default_workspace_id,
+                WorkspaceMember.user_id == user.id,
+                WorkspaceMember.deleted_at.is_(None),
+                WorkspaceMember.status == "active",
+            )
+        )
+        if membership is None:
+            raise AuthorizationError("Default workspace must be an active membership")
+        current_prefs["default_workspace_id"] = str(payload.default_workspace_id)
+
+    user.preferences = current_prefs
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def build_user_preferences_response(user: User) -> UserPreferencesResponse:
+    """Serialize the user's preferences with defaults."""
+    prefs: dict[str, Any] = dict(user.preferences) if isinstance(user.preferences, dict) else {}
+    raw_ws = prefs.get("default_workspace_id")
+    default_ws_id: uuid.UUID | None = None
+    if raw_ws:
+        try:
+            default_ws_id = uuid.UUID(str(raw_ws))
+        except ValueError:
+            default_ws_id = None
+    theme = prefs.get("theme")
+    if theme not in ("light", "dark", "system"):
+        theme = "system"
+    digest = prefs.get("digest_frequency")
+    if digest not in ("daily", "weekly", "never"):
+        digest = "weekly"
+    email_notifications = prefs.get("email_notifications")
+    if not isinstance(email_notifications, bool):
+        email_notifications = True
+
+    return UserPreferencesResponse(
+        theme=theme,
+        email_notifications=email_notifications,
+        digest_frequency=digest,
+        default_workspace_id=default_ws_id,
+        preferences=prefs,
     )
 
 

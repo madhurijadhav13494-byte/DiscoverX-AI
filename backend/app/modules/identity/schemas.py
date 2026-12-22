@@ -231,6 +231,16 @@ class PreferencesUpdateRequest(BaseModel):
     default_workspace_id: uuid.UUID | None = None
 
 
+class UserPreferencesResponse(BaseModel):
+    """Serialized user preferences payload."""
+
+    theme: Literal["light", "dark", "system"] = "system"
+    email_notifications: bool = True
+    digest_frequency: Literal["daily", "weekly", "never"] = "weekly"
+    default_workspace_id: uuid.UUID | None = None
+    preferences: dict[str, Any] = Field(default_factory=dict)
+
+
 class UserSessionSummary(BaseModel):
     """Serialized active user session."""
 
@@ -263,6 +273,45 @@ class WorkspaceCreateRequest(BaseModel):
         if len(cleaned) < 2:
             raise ValueError("Workspace name must be at least 2 characters")
         return cleaned
+
+
+class WorkspaceUpdateRequest(BaseModel):
+    """Update workspace details request payload."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=255)
+    slug: str | None = Field(default=None, min_length=2, max_length=120)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Workspace name must be at least 2 characters")
+        return cleaned
+
+
+class WorkspaceDeleteResponse(BaseModel):
+    """Response after soft-deleting a workspace."""
+
+    deleted: bool
+    workspace_id: uuid.UUID
+
+
+class WorkspaceMemberRoleUpdateRequest(BaseModel):
+    """Assign or update a workspace member's RBAC role."""
+
+    role: Literal["owner", "member", "admin", "editor", "viewer"]
+
+
+class WorkspaceMemberRemoveResponse(BaseModel):
+    """Response after removing a member from a workspace."""
+
+    removed: bool
+    workspace_id: uuid.UUID
+    member_id: uuid.UUID
+    user_id: uuid.UUID
 
 
 class WorkspaceInviteRequest(BaseModel):

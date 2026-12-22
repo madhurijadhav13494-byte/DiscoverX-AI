@@ -441,3 +441,223 @@ async def test_secure_account_deletion_and_data_export_flow(
         json={"email": email, "password": password},
     )
     assert login_after_delete.status_code == 401
+
+
+@pytest.mark.anyio
+async def test_users_me_preferences_and_password_reset_no_enumeration(
+    async_client: httpx.AsyncClient,
+) -> None:
+    # Password reset request for unknown email returns same 200 message with no token
+    unknown_reset = await async_client.post(
+        "/api/v1/auth/password-reset/request",
+        json={"email": "nonexistent@discoverx.ai"},
+    )
+    assert unknown_reset.status_code == 200
+    assert unknown_reset.json()["reset_token"] is None
+
+    # Register & verify a realistic user with default workspace
+    reg_res = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "users-me@discoverx.ai",
+            "password": "UsersMePassword123!",
+            "full_name": "Users Me",
+        },
+    )
+    assert reg_res.status_code == 201
+    verify_res = await async_client.post(
+        "/api/v1/auth/verify-email",
+        json={"token": reg_res.json()["verification_token"]},
+    )
+    assert verify_res.status_code == 200
+    default_ws_id = verify_res.json()["default_workspace_id"]
+
+    login_res = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "users-me@discoverx.ai", "password": "UsersMePassword123!"},
+    )
+    assert login_res.status_code == 200
+    headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+    # GET /api/v1/users/me
+    me_res = await async_client.get("/api/v1/users/me", headers=headers)
+    assert me_res.status_code == 200
+    assert me_res.json()["email"] == "users-me@discoverx.ai"
+
+    # PATCH /api/v1/users/me
+    patch_me_res = await async_client.patch(
+        "/api/v1/users/me",
+        headers=headers,
+        json={"full_name": "Updated Users Me", "bio": "Product lead", "timezone": "UTC"},
+    )
+    assert patch_me_res.status_code == 200
+    assert patch_me_res.json()["full_name"] == "Updated Users Me"
+    assert patch_me_res.json()["bio"] == "Product lead"
+
+    # GET /api/v1/users/me/preferences (defaults)
+    prefs_get = await async_client.get("/api/v1/users/me/preferences", headers=headers)
+    assert prefs_get.status_code == 200
+    assert prefs_get.json()["theme"] == "system"
+
+    # PATCH /api/v1/users/me/preferences
+    prefs_patch = await async_client.patch(
+        "/api/v1/users/me/preferences",
+        headers=headers,
+        json={
+            "theme": "dark",
+            "email_notifications": False,
+            "digest_frequency": "daily",
+            "default_workspace_id": default_ws_id,
+        },
+    )
+    assert prefs_patch.status_code == 200
+    assert prefs_patch.json()["preferences"]["theme"] == "dark"
+
+    # GET /api/v1/users/me/preferences reflects persisted values
+    prefs_after = await async_client.get("/api/v1/users/me/preferences", headers=headers)
+    assert prefs_after.status_code == 200
+    assert prefs_after.json()["theme"] == "dark"
+    assert prefs_after.json()["email_notifications"] is False
+    assert prefs_after.json()["digest_frequency"] == "daily"
+    assert prefs_after.json()["default_workspace_id"] == default_ws_id
+
+
+@pytest.mark.anyio
+async def test_workspace_crud_member_role_assignment_and_removal(
+    async_client: httpx.AsyncClient,
+) -> None:
+    # 1. Register & verify owner and member
+    owner_reg = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "ws-owner@discoverx.ai",
+            "password": "OwnerPassword123!",
+            "full_name": "WS Owner",
+        },
+    )
+    assert owner_reg.status_code == 201
+    await async_client.post(
+        "/api/v1/auth/verify-email",
+        json={"token": owner_reg.json()["verification_token"]},
+    )
+    owner_login = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "ws-owner@discoverx.ai", "password": "OwnerPassword123!"},
+    )
+    owner_headers = {"Authorization": f"Bearer {owner_login.json()['access_token']}"}
+
+    member_reg = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "ws-member@discoverx.ai",
+            "password": "MemberPassword123!",
+            "full_name": "WS Member",
+        },
+    )
+    assert member_reg.status_code == 201
+    await async_client.post(
+        "/api/v1/auth/verify-email",
+        json={"token": member_reg.json()["verification_token"]},
+    )
+    member_login = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "ws-member@discoverx.ai", "password": "MemberPassword123!"},
+    )
+    member_headers = {"Authorization": f"Bearer {member_login.json()['access_token']}"}
+
+    # 2. Owner creates a workspace and invites member
+    ws_res = await async_client.post(
+        "/api/v1/identity/workspaces",
+        headers=owner_headers,
+        json={"name": "Editorial Ops", "slug": "editorial-ops"},
+    )
+    assert ws_res.status_code == 201
+    ws_id = ws_res.json()["id"]
+
+    # Update workspace name
+    ws_patch = await async_client.patch(
+        f"/api/v1/identity/workspaces/{ws_id}",
+        headers={**owner_headers, "X-Workspace-ID": ws_id},
+        json={"name": "Editorial Ops v2"},
+    )
+    assert ws_patch.status_code == 200
+    assert ws_patch.json()["name"] == "Editorial Ops v2"
+
+    invite_res = await async_client.post(
+        f"/api/v1/identity/workspaces/{ws_id}/invitations",
+        headers={**owner_headers, "X-Workspace-ID": ws_id},
+        json={"email": "ws-member@discoverx.ai", "role": "viewer"},
+    )
+    assert invite_res.status_code == 201
+    inv_token = invite_res.json()["invitation_token"]
+
+    accept_res = await async_client.post(
+        "/api/v1/identity/invitations/accept",
+        headers=member_headers,
+        json={"token": inv_token},
+    )
+    assert accept_res.status_code == 200
+
+    # List members to find owner and member record IDs
+    members_res = await async_client.get(
+        f"/api/v1/identity/workspaces/{ws_id}/members",
+        headers={**owner_headers, "X-Workspace-ID": ws_id},
+    )
+    assert members_res.status_code == 200
+    members = members_res.json()
+    owner_member = next(m for m in members if m["email"] == "ws-owner@discoverx.ai")
+    invited_member = next(m for m in members if m["email"] == "ws-member@discoverx.ai")
+    assert invited_member["role"] == "viewer"
+
+    # Non-owner cannot delete workspace
+    non_owner_del = await async_client.delete(
+        f"/api/v1/identity/workspaces/{ws_id}",
+        headers={**member_headers, "X-Workspace-ID": ws_id},
+    )
+    assert non_owner_del.status_code == 403
+
+    # 3. Assign role to invited member (viewer -> editor)
+    role_patch = await async_client.patch(
+        f"/api/v1/identity/workspaces/{ws_id}/members/{invited_member['id']}",
+        headers={**owner_headers, "X-Workspace-ID": ws_id},
+        json={"role": "editor"},
+    )
+    assert role_patch.status_code == 200
+    assert role_patch.json()["role"] == "editor"
+
+    # Cannot demote last owner
+    demote_owner = await async_client.patch(
+        f"/api/v1/identity/workspaces/{ws_id}/members/{owner_member['id']}",
+        headers={**owner_headers, "X-Workspace-ID": ws_id},
+        json={"role": "member"},
+    )
+    assert demote_owner.status_code == 400
+
+    # 4. Remove invited member
+    remove_res = await async_client.delete(
+        f"/api/v1/identity/workspaces/{ws_id}/members/{invited_member['id']}",
+        headers={**owner_headers, "X-Workspace-ID": ws_id},
+    )
+    assert remove_res.status_code == 200
+    assert remove_res.json()["removed"] is True
+
+    # Removed member can no longer access workspace
+    removed_access = await async_client.get(
+        f"/api/v1/identity/workspaces/{ws_id}",
+        headers={**member_headers, "X-Workspace-ID": ws_id},
+    )
+    assert removed_access.status_code == 403
+
+    # 5. Owner deletes workspace
+    ws_del = await async_client.delete(
+        f"/api/v1/identity/workspaces/{ws_id}",
+        headers={**owner_headers, "X-Workspace-ID": ws_id},
+    )
+    assert ws_del.status_code == 200
+    assert ws_del.json()["deleted"] is True
+
+    ws_after_del = await async_client.get(
+        f"/api/v1/identity/workspaces/{ws_id}",
+        headers={**owner_headers, "X-Workspace-ID": ws_id},
+    )
+    assert ws_after_del.status_code == 403

@@ -22,6 +22,8 @@ from app.modules.discoveries.router import search_router as discoveries_search_r
 from app.modules.identity.auth_router import auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.tenant import TenantContextMiddleware
+from app.modules.identity.users import users_router
+from app.modules.identity.workspaces import workspaces_router
 from app.modules.jobs.router import router as jobs_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.orchestration.router import router as orchestration_router
@@ -110,6 +112,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.include_router(auth_router)
     application.include_router(identity_router)
+    application.include_router(users_router)
+    application.include_router(workspaces_router)
     application.include_router(sources_router)
     application.include_router(discoveries_router)
     application.include_router(discoveries_search_router)
