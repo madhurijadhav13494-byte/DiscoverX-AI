@@ -10,7 +10,7 @@ celery_app = Celery(
     "discoverx_ai",
     broker=settings.redis_url,
     backend=settings.redis_url,
-    include=["app.workers.tasks"],
+    include=["app.workers.tasks", "app.workers.ingestion_tasks"],
 )
 
 celery_app.conf.update(
@@ -29,7 +29,11 @@ celery_app.conf.update(
         },
         "poll-due-sources-every-minute": {
             "task": "app.worker.poll_due_sources",
-            "schedule": 60.0,
+            "schedule": float(settings.ingestion_poll_interval_seconds),
+        },
+        "retry-due-sources-every-minute": {
+            "task": "app.worker.retry_due_sources",
+            "schedule": float(settings.ingestion_retry_interval_seconds),
         },
         "collect-analytics-metrics-every-15m": {
             "task": "app.worker.collect_analytics_metrics",

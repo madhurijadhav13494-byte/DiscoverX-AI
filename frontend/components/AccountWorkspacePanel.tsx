@@ -463,10 +463,10 @@ export function AccountWorkspacePanel({
         body: JSON.stringify({ name: newWorkspaceName }),
       });
       setNewWorkspaceName("");
-      setStatusMessage(`Workspace "${ws.name}" created.`);
       if (token) {
         await loadAccountData(token, ws.id);
       }
+      setStatusMessage(`Workspace "${ws.name}" created.`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to create workspace");
     }
@@ -498,10 +498,10 @@ export function AccountWorkspacePanel({
         body: JSON.stringify({ token: acceptInviteToken }),
       });
       setAcceptInviteToken("");
-      setStatusMessage(`Joined workspace "${ws.name}" as ${ws.role}.`);
       if (token) {
         await loadAccountData(token, ws.id);
       }
+      setStatusMessage(`Joined workspace "${ws.name}" as ${ws.role}.`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to accept invitation");
     }

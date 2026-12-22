@@ -65,6 +65,12 @@ class Settings(BaseSettings):
         min_length=16,
     )
 
+    ingestion_poll_interval_seconds: float = Field(default=60.0, gt=0.0, le=86400.0)
+    ingestion_retry_interval_seconds: float = Field(default=60.0, gt=0.0, le=86400.0)
+    ingestion_default_max_retries: int = Field(default=3, ge=0, le=20)
+    embedding_model_name: str = Field(default="all-MiniLM-L6-v2", min_length=1)
+    embedding_use_sentence_transformers: bool = False
+
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: str) -> str:

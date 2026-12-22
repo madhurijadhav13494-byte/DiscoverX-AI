@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -32,10 +33,16 @@ def create_db_engine(database_url: str | None = None) -> Engine:
     return create_engine(url, **kwargs)
 
 
+@lru_cache(maxsize=16)
+def _cached_session_factory(normalized_url: str) -> sessionmaker[Session]:
+    engine = create_db_engine(normalized_url)
+    return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
 def get_session_factory(database_url: str | None = None) -> sessionmaker[Session]:
     """Return a configured SQLAlchemy sessionmaker."""
-    engine = create_db_engine(database_url)
-    return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    raw_url = database_url or get_settings().database_url
+    return _cached_session_factory(normalize_database_url(raw_url))
 
 
 def get_db() -> Generator[Session, None, None]:
