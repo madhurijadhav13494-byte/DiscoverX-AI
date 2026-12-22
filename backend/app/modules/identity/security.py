@@ -10,6 +10,7 @@ from typing import Any
 import jwt
 from jwt import InvalidTokenError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -98,7 +99,6 @@ def seed_default_roles(db: Session) -> dict[str, Role]:
             select(Role).where(Role.name.in_(list(DEFAULT_ROLE_PERMISSIONS.keys())))
         ).all()
     }
-    created = False
     for role_name, permissions in DEFAULT_ROLE_PERMISSIONS.items():
         if role_name not in existing:
             role = Role(
@@ -107,9 +107,14 @@ def seed_default_roles(db: Session) -> dict[str, Role]:
                 permissions=list(permissions),
                 is_system=True,
             )
-            db.add(role)
-            existing[role_name] = role
-            created = True
-    if created:
-        db.flush()
+            try:
+                with db.begin_nested():
+                    db.add(role)
+                    db.flush()
+                existing[role_name] = role
+            except IntegrityError:
+                fetched = db.scalar(select(Role).where(Role.name == role_name))
+                if fetched is None:
+                    raise
+                existing[role_name] = fetched
     return existing

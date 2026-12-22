@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -113,3 +113,83 @@ class ResearchReport(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     job: Mapped[ResearchJob] = relationship(back_populates="report")
+
+
+class ResearchSource(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Normalized source citation linked to a research report and job."""
+
+    __tablename__ = "research_sources"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    research_report_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("research_reports.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    research_job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("research_jobs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    discovery_event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("discovery_events.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    publisher: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    source_type: Mapped[str] = mapped_column(String(64), nullable=False, default="reference")
+    verification_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="unverified"
+    )
+    credibility_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    snippet: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ResearchClaim(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Structured claim extracted and verified during a research job."""
+
+    __tablename__ = "research_claims"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    research_report_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("research_reports.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    research_job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("research_jobs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    discovery_event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("discovery_events.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    claim_text: Mapped[str] = mapped_column(Text, nullable=False)
+    verification_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="unverified", index=True
+    )
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    supporting_source_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    evidence_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

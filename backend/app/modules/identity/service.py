@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import AuthorizationError
@@ -60,9 +61,20 @@ def create_workspace_with_owner(
     """Create a workspace, seed default RBAC roles, and add owner membership."""
     roles = seed_default_roles(db)
     ws_slug = generate_workspace_slug(db, name, slug)
-    workspace = Workspace(name=name, slug=ws_slug, owner_id=owner.id, is_active=True)
-    db.add(workspace)
-    db.flush()
+    workspace: Workspace | None = None
+    for attempt in range(5):
+        candidate_slug = ws_slug if attempt == 0 else f"{ws_slug[:90]}-{secrets.token_hex(3)}"
+        candidate = Workspace(name=name, slug=candidate_slug, owner_id=owner.id, is_active=True)
+        try:
+            with db.begin_nested():
+                db.add(candidate)
+                db.flush()
+            workspace = candidate
+            break
+        except IntegrityError:
+            if slug is not None or attempt == 4:
+                raise
+    assert workspace is not None
 
     membership = WorkspaceMember(
         workspace_id=workspace.id,

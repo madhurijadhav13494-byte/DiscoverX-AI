@@ -18,7 +18,8 @@ from app.modules.analytics.router import router as analytics_router
 from app.modules.billing.router import router as billing_router
 from app.modules.content.router import router as content_router
 from app.modules.discoveries.router import router as discoveries_router
-from app.modules.discoveries.router import search_router as discoveries_search_router
+from app.modules.discovery.api import router as discovery_api_router
+from app.modules.discovery.search import search_router as discoveries_search_router
 from app.modules.identity.auth_router import auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.tenant import TenantContextMiddleware
@@ -116,6 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(workspaces_router)
     application.include_router(sources_router)
     application.include_router(discoveries_router)
+    application.include_router(discovery_api_router)
     application.include_router(discoveries_search_router)
     application.include_router(research_router)
     application.include_router(content_router)

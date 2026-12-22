@@ -73,17 +73,33 @@ test("analytics screen shows no fake data when empty, collects real metrics, dis
           body: JSON.stringify({}),
         })
       ).json();
-      const video = await (
-        await fetch("/api/v1/videos/generate", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            script_id: script.id,
-            aspect_ratios: ["9:16", "16:9"],
-          }),
-        })
-      ).json();
-      await fetch(`/api/v1/videos/${video.id}/status`, { headers });
+      const videoRes = await fetch("/api/v1/videos/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          script_id: script.id,
+          aspect_ratios: ["9:16", "16:9"],
+        }),
+      });
+      if (!videoRes.ok) {
+        throw new Error(`Video generate failed: ${videoRes.status}`);
+      }
+      const video = await videoRes.json();
+      let videoStatus = video.status;
+      for (let attempt = 0; attempt < 40 && videoStatus !== "completed"; attempt += 1) {
+        if (videoStatus === "failed") {
+          throw new Error(`Video job ${video.id} failed`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        const statusRes = await fetch(`/api/v1/videos/${video.id}/status`, { headers });
+        if (statusRes.ok) {
+          const statusJson = (await statusRes.json()) as { status: string };
+          videoStatus = statusJson.status;
+        }
+      }
+      if (videoStatus !== "completed") {
+        throw new Error(`Video job ${video.id} did not complete in time (status=${videoStatus})`);
+      }
       const acc = await (
         await fetch("/api/v1/social/accounts/connect", {
           method: "POST",

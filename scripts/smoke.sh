@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0018_discovery_event_tables"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0019_research_sources_and_claims"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -268,6 +268,14 @@ disc_detail="$(curl -fsS "${API_URL}/api/v1/discoveries/${disc_id}" \
   -H "X-Workspace-ID: ${team_ws_id}")"
 printf '%s\n' "${disc_detail}" | grep '"event_history":' >/dev/null
 printf '%s\n' "${disc_detail}" | grep '"related_announcements":' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/discoveries/${disc_id}/sources" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"source_url":' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/discoveries/${disc_id}/related" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '^\[' >/dev/null
 
 echo "Checking Discovery Search, Suggestions, Save/Dismiss, and Recommendations at ${API_URL}"
 curl -fsS "${API_URL}/api/v1/search/suggestions?q=Agent" \
