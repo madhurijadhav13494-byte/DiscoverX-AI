@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { theme } from "@/styles/theme";
 
 const TOKEN_STORAGE_KEY = "discoverx_access_token";
@@ -173,7 +173,9 @@ export function AccountWorkspacePanel({
       if (!res.ok) {
         const msg =
           data?.error?.message || data?.detail || `Request failed with status ${res.status}`;
-        throw new Error(msg);
+        const err = new Error(msg) as Error & { status?: number };
+        err.status = res.status;
+        throw err;
       }
       return data;
     },
@@ -237,18 +239,25 @@ export function AccountWorkspacePanel({
           setMembers([]);
           setEntitledFeatures([]);
         }
-      } catch {
-        if (typeof window !== "undefined" && typeof window.localStorage?.removeItem === "function") {
-      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
-        setToken(null);
-        setMe(null);
+      } catch (err) {
+        const status = (err as { status?: number } | null)?.status;
+        if (status === 401 || status === 403) {
+          if (typeof window !== "undefined" && typeof window.localStorage?.removeItem === "function") {
+            window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+          }
+          setToken(null);
+          setMe(null);
+        }
       }
     },
     [apiFetch]
   );
 
+  const hasInitializedRef = useRef(false);
+
   useEffect(() => {
+    if (hasInitializedRef.current) return;
+    hasInitializedRef.current = true;
     const saved =
       typeof window !== "undefined" && typeof window.localStorage?.getItem === "function"
         ? window.localStorage.getItem(TOKEN_STORAGE_KEY)

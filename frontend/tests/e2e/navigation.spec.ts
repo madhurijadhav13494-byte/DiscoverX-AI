@@ -24,6 +24,6 @@ test("sidebar navigation renders and routes to all 12 module pages", async ({ pa
     await expect(page).toHaveURL(new RegExp(`/${mod.slug}$`));
     const section = page.getByTestId(`module-page-${mod.slug}`);
     await expect(section).toBeVisible();
-    await expect(section.getByRole("heading", { name: mod.label })).toBeVisible();
+    await expect(section.getByRole("heading", { name: mod.label, exact: true })).toBeVisible();
   }
 });

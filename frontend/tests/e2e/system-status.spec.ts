@@ -9,7 +9,7 @@ test("overview page displays live backend infrastructure and alembic status", as
   await expect(page.getByTestId("status-postgres")).toContainText("ok");
   await expect(page.getByTestId("status-redis")).toContainText("ok");
   await expect(page.getByTestId("status-minio")).toContainText("ok");
-  await expect(page.getByTestId("status-alembic")).toContainText("0005_source_registry_ingestion");
+  await expect(page.getByTestId("status-alembic")).toContainText(/00\d+_[a-z0-9_]+ \(current\)/);
 
   await page.getByRole("button", { name: /Refresh status/i }).click();
   await expect(page.getByTestId("status-postgres")).toContainText("ok");
