@@ -1,9 +1,18 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { theme } from "@/styles/theme";
 
 const TOKEN_STORAGE_KEY = "discoverx_access_token";
+
+export type AuthTab = "login" | "register" | "verify" | "reset";
+export type SettingsSection = "profile" | "preferences" | "workspace" | "members";
+
+export interface AccountWorkspacePanelProps {
+  initialAuthTab?: AuthTab;
+  initialSection?: SettingsSection;
+}
 
 interface IdentityMe {
   user_id: string;
@@ -55,8 +64,6 @@ interface MemberSummary {
   status: string;
 }
 
-type AuthTab = "login" | "register" | "verify" | "reset";
-
 const inputStyle: React.CSSProperties = {
   width: "100%",
   padding: "8px 12px",
@@ -90,9 +97,12 @@ const buttonSecondaryStyle: React.CSSProperties = {
   cursor: "pointer",
 };
 
-export function AccountWorkspacePanel() {
+export function AccountWorkspacePanel({
+  initialAuthTab = "login",
+  initialSection,
+}: AccountWorkspacePanelProps = {}) {
   const [token, setToken] = useState<string | null>(null);
-  const [authTab, setAuthTab] = useState<AuthTab>("login");
+  const [authTab, setAuthTab] = useState<AuthTab>(initialAuthTab);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -797,7 +807,11 @@ export function AccountWorkspacePanel() {
           ) : null}
         </div>
       ) : (
-        <div data-testid="authenticated-account-view" style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+        <div
+          data-testid="authenticated-account-view"
+          data-active-section={initialSection ?? "all"}
+          style={{ display: "flex", flexDirection: "column", gap: "24px" }}
+        >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", paddingBottom: "12px", borderBottom: `1px solid ${theme.colors.border}` }}>
             <div>
               <strong data-testid="signed-in-email">{me.email}</strong>
@@ -805,9 +819,34 @@ export function AccountWorkspacePanel() {
                 ({me.role || "member"})
               </span>
             </div>
-            <button type="button" data-testid="logout-button" onClick={() => void handleLogout()} style={buttonSecondaryStyle}>
-              Log Out
-            </button>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+              {(
+                [
+                  ["profile", "/settings/profile", "Profile"],
+                  ["preferences", "/settings/preferences", "Preferences"],
+                  ["workspace", "/settings/workspace", "Workspace"],
+                  ["members", "/settings/members", "Members"],
+                ] as const
+              ).map(([secKey, href, label]) => (
+                <Link
+                  key={secKey}
+                  href={href}
+                  data-testid={`settings-section-link-${secKey}`}
+                  style={{
+                    ...buttonSecondaryStyle,
+                    textDecoration: "none",
+                    borderColor: initialSection === secKey ? theme.colors.primary : theme.colors.border,
+                    backgroundColor: initialSection === secKey ? theme.colors.primary : theme.colors.surfaceMuted,
+                    color: initialSection === secKey ? theme.colors.surface : theme.colors.primary,
+                  }}
+                >
+                  {label}
+                </Link>
+              ))}
+              <button type="button" data-testid="logout-button" onClick={() => void handleLogout()} style={buttonSecondaryStyle}>
+                Log Out
+              </button>
+            </div>
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "20px" }}>

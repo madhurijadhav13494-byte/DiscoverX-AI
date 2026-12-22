@@ -111,5 +111,14 @@ describe("AccountWorkspacePanel", () => {
     expect(screen.getByTestId("account-deletion-section")).toBeTruthy();
     expect(screen.getByTestId("export-data-button")).toBeTruthy();
     expect(screen.getByTestId("request-delete-account-button")).toBeTruthy();
+    expect(screen.getByTestId("settings-section-link-profile")).toBeTruthy();
+    expect(screen.getByTestId("settings-section-link-workspace")).toBeTruthy();
+    expect(screen.getByTestId("settings-section-link-members")).toBeTruthy();
+    expect(screen.getByTestId("settings-section-link-preferences")).toBeTruthy();
+  });
+
+  it("supports initialAuthTab prop for standalone auth routes", () => {
+    render(<AccountWorkspacePanel initialAuthTab="register" />);
+    expect(screen.getByTestId("register-form")).toBeTruthy();
   });
 });

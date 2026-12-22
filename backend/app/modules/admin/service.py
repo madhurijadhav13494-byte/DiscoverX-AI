@@ -8,9 +8,10 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import NotFoundError
+from app.modules.admin.audit import list_admin_audit_logs as list_admin_audit_logs
+from app.modules.admin.audit import record_admin_audit
 from app.modules.admin.models import AdminAuditLog
 from app.modules.admin.schemas import (
-    AdminAuditLogItem,
     AdminConnectorSummaryItem,
     AdminCostMonitoringResponse,
     AdminErrorLogItem,
@@ -37,31 +38,6 @@ from app.modules.research.models import ResearchJob
 from app.modules.social.models import SocialAccount, SocialPost
 from app.modules.sources.models import IngestionRun, Source
 from app.modules.videos.models import VideoJob
-
-
-def record_admin_audit(
-    db: Session,
-    *,
-    actor: User,
-    action: str,
-    target_type: str,
-    target_id: str,
-    summary: str,
-    details: dict[str, Any] | None = None,
-) -> AdminAuditLog:
-    """Persist an immutable admin audit log entry."""
-    entry = AdminAuditLog(
-        actor_user_id=actor.id,
-        actor_email=actor.email,
-        action=action,
-        target_type=target_type,
-        target_id=target_id,
-        summary=summary,
-        details_json=details or {},
-    )
-    db.add(entry)
-    db.flush()
-    return entry
 
 
 def get_admin_overview(db: Session) -> AdminOverviewResponse:
@@ -779,26 +755,3 @@ def list_admin_error_logs(db: Session, *, limit: int = 50) -> list[AdminErrorLog
 
     entries.sort(key=lambda e: e.occurred_at, reverse=True)
     return entries[:limit]
-
-
-def list_admin_audit_logs(db: Session, *, limit: int = 100) -> list[AdminAuditLogItem]:
-    """List recent platform admin audit log entries."""
-    logs = list(
-        db.scalars(
-            select(AdminAuditLog).order_by(AdminAuditLog.created_at.desc()).limit(limit)
-        ).all()
-    )
-    return [
-        AdminAuditLogItem(
-            id=entry.id,
-            actor_user_id=entry.actor_user_id,
-            actor_email=entry.actor_email,
-            action=entry.action,
-            target_type=entry.target_type,
-            target_id=entry.target_id,
-            summary=entry.summary,
-            details_json=entry.details_json,
-            created_at=entry.created_at,
-        )
-        for entry in logs
-    ]
