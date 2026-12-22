@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0015_notifications"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0016_admin_audit_logs"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -580,6 +580,39 @@ curl -fsS -X POST "${API_URL}/api/v1/notifications/read-all" \
 
 curl -fsS "${API_URL}/api/v1/notifications?unread_only=true" \
   -H "Authorization: Bearer ${owner_jwt}" | grep '"unread_count":0' >/dev/null
+
+echo "Checking Admin Dashboard UI & API at ${API_URL}"
+curl -fsS "${FRONTEND_URL}/admin" | grep "admin-dashboard-panel" >/dev/null
+
+admin_forbidden_code="$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${member_jwt}" "${API_URL}/api/v1/admin/overview")"
+if [[ "${admin_forbidden_code}" != "403" ]]; then
+  echo "Expected HTTP 403 for non-admin /api/v1/admin/overview, got ${admin_forbidden_code}" >&2
+  exit 1
+fi
+
+curl -fsS -X POST "${API_URL}/api/v1/admin/bootstrap" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"is_superuser":true' >/dev/null
+
+curl -fsS "${API_URL}/api/v1/admin/overview" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"users_count"' >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/users" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep "${OWNER_EMAIL}" >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/workspaces" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep "${team_ws_id}" >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/sources" \
+  -H "Authorization: Bearer ${owner_jwt}" >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/ingestion-runs" \
+  -H "Authorization: Bearer ${owner_jwt}" >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/jobs" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"research_jobs"' >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/costs" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"total_estimated_cost_usd"' >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/integrations" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"social_accounts"' >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/errors" \
+  -H "Authorization: Bearer ${owner_jwt}" >/dev/null
+curl -fsS "${API_URL}/api/v1/admin/audit-logs" \
+  -H "Authorization: Bearer ${owner_jwt}" | grep '"admin.bootstrap"' >/dev/null
 
 echo "Checking Data Export & Secure Account Deletion at ${API_URL}"
 curl -fsS "${API_URL}/api/v1/identity/me/export" \
