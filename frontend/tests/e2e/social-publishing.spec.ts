@@ -44,6 +44,15 @@ test("connects social account, schedules video with approval gate, publishes, an
   await page.getByTestId("connect-social-account-button").click();
 
   await expect(page.getByTestId("social-accounts-message")).toContainText("E2E DiscoverX YouTube");
+  await expect(page.locator('[data-testid^="social-account-status-"]').first()).toContainText(
+    "connected"
+  );
+  await expect(page.locator('[data-testid^="social-account-permissions-"]').first()).toContainText(
+    "Permissions:"
+  );
+  await expect(page.locator('[data-testid^="social-account-last-sync-"]').first()).toContainText(
+    "Last Sync:"
+  );
 
   // Schedule and approve publish on /calendar
   await page.getByTestId("nav-link-calendar").click();

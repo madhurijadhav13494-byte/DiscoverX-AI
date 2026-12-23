@@ -351,16 +351,40 @@ export function SocialAccountsPanel() {
             }}
           >
             <div>
-              <div style={{ fontWeight: 600, color: theme.colors.primary }}>
-                {acc.display_name} ({acc.account_handle})
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <span style={{ fontWeight: 600, color: theme.colors.primary }}>
+                  {acc.display_name} ({acc.account_handle})
+                </span>
+                <span
+                  data-testid={`social-account-status-${acc.id}`}
+                  style={{
+                    fontSize: "0.72rem",
+                    fontWeight: 600,
+                    padding: "2px 8px",
+                    borderRadius: theme.radii.sm,
+                    backgroundColor: acc.status === "connected" ? "#ECFDF5" : "#FEF2F2",
+                    color: acc.status === "connected" ? "#065F46" : "#991B1B",
+                    border: `1px solid ${acc.status === "connected" ? "#A7F3D0" : "#FECACA"}`,
+                    textTransform: "capitalize",
+                  }}
+                >
+                  {acc.status}
+                </span>
               </div>
-              <div style={{ fontSize: "0.82rem", color: theme.colors.textMuted, marginTop: "4px" }}>
+              <div
+                data-testid={`social-account-permissions-${acc.id}`}
+                style={{ fontSize: "0.82rem", color: theme.colors.textMuted, marginTop: "4px" }}
+              >
                 Platform: <strong>{acc.platform}</strong> &middot; {acc.official_api_name} &middot;{" "}
-                Scopes: {acc.granted_scopes.join(", ")}
+                Permissions: {acc.granted_scopes.join(", ")}
               </div>
-              <div style={{ fontSize: "0.78rem", color: theme.colors.textMuted, marginTop: "2px" }}>
+              <div
+                data-testid={`social-account-last-sync-${acc.id}`}
+                style={{ fontSize: "0.78rem", color: theme.colors.textMuted, marginTop: "2px" }}
+              >
                 Capabilities: {acc.supported_capabilities.join(", ")} &middot; Encrypted Token:{" "}
-                {acc.has_access_token ? "Stored" : "None"}
+                {acc.has_access_token ? "Stored" : "None"} &middot; Last Sync:{" "}
+                {acc.last_refreshed_at ? new Date(acc.last_refreshed_at).toLocaleString() : "Never"}
               </div>
             </div>
             <div style={{ display: "flex", gap: "8px" }}>

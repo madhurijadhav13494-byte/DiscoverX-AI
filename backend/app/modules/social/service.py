@@ -8,17 +8,15 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
+from app.agents.publishing import run_publishing_graph
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.db.session import get_session_factory
 from app.modules.social.crypto import decrypt_token, encrypt_token
 from app.modules.social.models import SocialAccount, SocialPost
 from app.modules.social.platform_adapters import (
-    build_compatibility_report,
     execute_official_platform_publish,
-    generate_platform_caption_and_hashtags,
     get_platform_spec,
-    prepare_platform_thumbnail,
 )
 from app.modules.social.schemas import (
     PostApprovePublishRequest,
@@ -286,13 +284,18 @@ def schedule_social_post(
     if account.status != "connected":
         raise ConflictError("Target social account is disconnected")
 
-    compatibility_report, capabilities_used, selected_ratio = build_compatibility_report(
+    agent_state = run_publishing_graph(
         video_job=video_job,
         account=account,
         scheduled_for=payload.scheduled_for,
+        caption_override=payload.caption_override,
+        hashtags_override=payload.hashtags_override,
+        thumbnail_title=payload.thumbnail_title,
     )
-    if not compatibility_report["compatible"]:
-        failed_checks = [c["check"] for c in compatibility_report["checks"] if not c["passed"]]
+    compatibility_report = agent_state["compatibility_report"]
+    capabilities_used = agent_state["capabilities_used"]
+    if not agent_state.get("compatible", False):
+        failed_checks = agent_state.get("failed_checks", [])
         raise AppError(
             f"Video or account is incompatible with {account.platform} official API: "
             f"{', '.join(failed_checks)}",
@@ -301,32 +304,18 @@ def schedule_social_post(
             details=compatibility_report,
         )
 
-    prepared_caption, prepared_hashtags = generate_platform_caption_and_hashtags(
-        platform=account.platform,
-        video_title=video_job.title,
-        scene_plan=list(video_job.scene_plan or []),
-        caption_override=payload.caption_override,
-        hashtags_override=payload.hashtags_override,
-    )
-    prepared_thumbnail = prepare_platform_thumbnail(
-        platform=account.platform,
-        video_job=video_job,
-        selected_ratio=selected_ratio,
-        thumbnail_title=payload.thumbnail_title,
-    )
-
     post = SocialPost(
         workspace_id=workspace_id,
         video_job_id=video_job.id,
         social_account_id=account.id,
         created_by_user_id=user_id,
         platform=account.platform,
-        status="pending_approval",
-        approval_status="pending_approval",
+        status=agent_state["status"],
+        approval_status=agent_state["approval_status"],
         scheduled_for=payload.scheduled_for,
-        prepared_caption=prepared_caption,
-        prepared_hashtags=prepared_hashtags,
-        prepared_thumbnail=prepared_thumbnail,
+        prepared_caption=agent_state["prepared_caption"],
+        prepared_hashtags=agent_state["prepared_hashtags"],
+        prepared_thumbnail=agent_state["prepared_thumbnail"],
         compatibility_report=compatibility_report,
         capabilities_used=capabilities_used,
         simulate_publish_failure=payload.simulate_publish_failure,
