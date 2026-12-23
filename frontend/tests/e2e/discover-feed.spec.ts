@@ -41,4 +41,11 @@ test("discover page supports sorting, filtering, and navigation from sidebar", a
   await page.getByTestId("discover-sort-trending").click();
   await page.getByTestId("discover-sort-important").click();
   await page.getByTestId("discover-sort-recommended").click();
+
+  await page.getByTestId("follow-topic-input").fill("Agentic AI");
+  await page.getByTestId("follow-topic-btn").click();
+  await expect(page.getByRole("button", { name: "Agentic AI ×" })).toBeVisible();
+  await page.getByTestId("filter-followed-only").check();
+  await page.getByTestId("filter-saved-only").check();
+  await page.getByRole("button", { name: "Agentic AI ×" }).click();
 });

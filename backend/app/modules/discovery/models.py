@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -143,3 +144,122 @@ class DiscoveryScore(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
         default=lambda: datetime.now(UTC),
     )
+
+
+class UserPreference(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Per-user discovery personalization preferences within a workspace."""
+
+    __tablename__ = "user_preferences"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "user_id", name="uq_user_preferences_ws_user"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    preferred_categories: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    muted_categories: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    muted_sources: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    min_importance_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    digest_frequency: Mapped[str] = mapped_column(String(32), nullable=False, default="daily")
+    alerts_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class UserTopic(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """User-followed topic with weight and active status for discovery personalization."""
+
+    __tablename__ = "user_topics"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "user_id", "topic", name="uq_user_topics_ws_user_topic"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    topic: Mapped[str] = mapped_column(String(120), nullable=False)
+    weight: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class SavedDiscovery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """User-bookmarked discovery event with optional notes and tags."""
+
+    __tablename__ = "saved_discoveries"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "user_id",
+            "discovery_event_id",
+            name="uq_saved_discoveries_ws_user_event",
+        ),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    discovery_event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("discovery_events.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+
+
+class DiscoveryAlert(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Personalized discovery alert triggered for a user in a workspace."""
+
+    __tablename__ = "discovery_alerts"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    discovery_event_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("discovery_events.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    topic: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    priority: Mapped[str] = mapped_column(String(32), nullable=False, default="normal")
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
