@@ -31,7 +31,10 @@ from app.modules.videos.service import (
     _to_job_response,
     update_video_studio_project,
 )
-from app.workers.video_tasks import execute_ffmpeg_render_job
+from app.workers.video_tasks import (
+    estimate_project_rerender_credits,
+    rerender_edited_video_project,
+)
 
 router = APIRouter(prefix="/api/v1/videos", tags=["media-project"])
 
@@ -70,12 +73,19 @@ class VideoEditingProjectResponse(BaseModel):
     validation_checks: list[VideoValidationCheckItem]
     error_message: str | None = None
     total_duration_seconds: int
+    estimated_credits: int = 0
+    estimated_cost_usd: float = 0.0
     assets: list[VideoAssetResponse]
     updated_at: datetime
 
 
 def _to_project_response(job: VideoJob) -> VideoEditingProjectResponse:
     job_resp = _to_job_response(job)
+    estimate = estimate_project_rerender_credits(
+        render_provider=job.render_provider,
+        aspect_ratios=job_resp.aspect_ratios,
+        total_duration_seconds=job_resp.total_duration_seconds,
+    )
     return VideoEditingProjectResponse(
         job_id=job_resp.id,
         workspace_id=job_resp.workspace_id,
@@ -94,6 +104,8 @@ def _to_project_response(job: VideoJob) -> VideoEditingProjectResponse:
         validation_checks=job_resp.validation_checks,
         error_message=job_resp.error_message,
         total_duration_seconds=job_resp.total_duration_seconds,
+        estimated_credits=int(estimate["estimated_credits"]),
+        estimated_cost_usd=float(estimate["estimated_cost_usd"]),
         assets=job_resp.assets,
         updated_at=job.updated_at,
     )
@@ -227,19 +239,16 @@ def render_video_project(
 ) -> VideoEditingProjectResponse:
     """Render all requested aspect ratios for a persisted editing project."""
     cfg = settings or get_settings()
-    job = _get_job_for_workspace(db, workspace_id=workspace_id, job_id=job_id)
-    if job.status in {"queued", "planning", "rendering", "validating"}:
-        raise ConflictError(f"Cannot render editing project while job is in '{job.status}' state")
-
-    if payload is not None:
-        if payload.aspect_ratios is not None:
-            job.aspect_ratios = list(dict.fromkeys(payload.aspect_ratios))
-        job.simulate_validation_failure = payload.simulate_validation_failure
-        db.commit()
-
-    rendered = execute_ffmpeg_render_job(db, job_id=job.id, settings=cfg)
-    if rendered is None:
-        raise NotFoundError("Video editing project not found")
+    rendered, _ = rerender_edited_video_project(
+        db,
+        workspace_id=workspace_id,
+        job_id=job_id,
+        aspect_ratios=payload.aspect_ratios if payload is not None else None,
+        simulate_validation_failure=(
+            payload.simulate_validation_failure if payload is not None else False
+        ),
+        settings=cfg,
+    )
     return _to_project_response(rendered)
 
 

@@ -40,6 +40,38 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_ASPECT_RATIOS: tuple[str, ...] = ("9:16", "16:9", "1:1")
 RERUNNABLE_STATUSES: frozenset[str] = frozenset({"failed", "cancelled", "completed"})
+ACTIVE_RENDER_STATUSES: frozenset[str] = frozenset(
+    {"queued", "planning", "rendering", "validating"}
+)
+
+
+def estimate_project_rerender_credits(
+    *,
+    render_provider: str,
+    aspect_ratios: list[str] | None,
+    total_duration_seconds: int,
+) -> dict[str, Any]:
+    """Estimate credits and USD cost for re-rendering an edited video project."""
+    op_type = (
+        "video_generation_generative_ai"
+        if render_provider == "generative_ai"
+        else "video_generation_template"
+    )
+    base_credits = int(OPERATION_CREDIT_COSTS[op_type])
+    unique_ratios = list(dict.fromkeys(aspect_ratios or ["16:9"]))
+    extra_ratios = max(0, len(unique_ratios) - 1)
+    duration_minutes = max(1, (max(1, int(total_duration_seconds or 15)) + 59) // 60)
+    estimated_credits = (base_credits * duration_minutes) + (extra_ratios * 2)
+    per_ratio_usd = 0.05 if render_provider == "template" else 0.45
+    estimated_cost_usd = round(per_ratio_usd * max(1, len(unique_ratios)) * duration_minutes, 4)
+    return {
+        "operation_type": op_type,
+        "base_credits": base_credits,
+        "aspect_ratio_count": len(unique_ratios),
+        "duration_minutes": duration_minutes,
+        "estimated_credits": estimated_credits,
+        "estimated_cost_usd": estimated_cost_usd,
+    }
 
 
 def build_ffmpeg_command(
@@ -341,6 +373,45 @@ def rerun_failed_video_job(
     )
 
 
+def rerender_edited_video_project(
+    db: Session,
+    *,
+    workspace_id: uuid.UUID,
+    job_id: uuid.UUID,
+    user_id: uuid.UUID | None = None,
+    aspect_ratios: list[str] | None = None,
+    simulate_validation_failure: bool = False,
+    settings: Settings | None = None,
+) -> tuple[VideoJob, dict[str, Any]]:
+    """Re-render a persisted edited VideoJob with credit estimation and validation."""
+    cfg = settings or get_settings()
+    job = _get_job_for_workspace(db, workspace_id=workspace_id, job_id=job_id)
+    if job.status in ACTIVE_RENDER_STATUSES:
+        raise ConflictError(f"Cannot re-render edited project while job is in '{job.status}' state")
+
+    target_ratios = (
+        list(dict.fromkeys(aspect_ratios))
+        if aspect_ratios is not None
+        else list(job.aspect_ratios or ["16:9"])
+    )
+    estimate = estimate_project_rerender_credits(
+        render_provider=job.render_provider,
+        aspect_ratios=target_ratios,
+        total_duration_seconds=job.total_duration_seconds,
+    )
+    job.aspect_ratios = target_ratios
+    job.estimated_cost_usd = float(estimate["estimated_cost_usd"])
+    job.simulate_validation_failure = simulate_validation_failure
+    if user_id is not None and job.created_by_user_id is None:
+        job.created_by_user_id = user_id
+    db.commit()
+
+    rendered = execute_ffmpeg_render_job(db, job_id=job.id, settings=cfg)
+    if rendered is None:
+        raise ConflictError("Video project disappeared during re-render")
+    return rendered, estimate
+
+
 @celery_app.task(name="app.worker.render_video_ffmpeg", base=BaseJobTask, bind=True)
 def render_video_ffmpeg_task(self: BaseJobTask, *, job_id: str) -> dict[str, Any]:
     """Celery task for rendering 9:16, 16:9, 1:1 MP4s with validate-before-success."""
@@ -382,4 +453,36 @@ def retry_video_render_task(
             "job_id": str(new_job.id),
             "retry_of_job_id": job_id,
             "validation_status": executed.validation_status if executed else "failed",
+        }
+
+
+@celery_app.task(name="app.worker.rerender_edited_project", base=BaseJobTask, bind=True)
+def rerender_edited_project_task(
+    self: BaseJobTask,
+    *,
+    job_id: str,
+    workspace_id: str,
+    user_id: str | None = None,
+    aspect_ratios: list[str] | None = None,
+    simulate_validation_failure: bool = False,
+) -> dict[str, Any]:
+    """Celery task to re-render an edited video project with credit estimation."""
+    _ = self
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        rendered, estimate = rerender_edited_video_project(
+            db,
+            workspace_id=uuid.UUID(workspace_id),
+            job_id=uuid.UUID(job_id),
+            user_id=uuid.UUID(user_id) if user_id else None,
+            aspect_ratios=aspect_ratios,
+            simulate_validation_failure=simulate_validation_failure,
+        )
+        return {
+            "status": rendered.status,
+            "job_id": str(rendered.id),
+            "validation_status": rendered.validation_status,
+            "outputs_count": len(rendered.render_outputs or []),
+            "estimated_credits": estimate["estimated_credits"],
+            "estimated_cost_usd": estimate["estimated_cost_usd"],
         }

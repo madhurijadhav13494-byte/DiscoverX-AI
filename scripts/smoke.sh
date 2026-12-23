@@ -17,7 +17,7 @@ printf '%s\n' "${ready_payload}" | grep '"minio":"ok"' >/dev/null
 echo "Checking API /system/status at ${API_URL}/system/status"
 status_payload="$(curl -fsS "${API_URL}/system/status")"
 printf '%s\n' "${status_payload}" | grep '"status":"ok"' >/dev/null
-printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0023_media_assets_gen_videos"' >/dev/null
+printf '%s\n' "${status_payload}" | grep '"alembic_revision":"0024_publishing_tables"' >/dev/null
 printf '%s\n' "${status_payload}" | grep '"migration_current":true' >/dev/null
 
 echo "Checking API /metrics, security headers, rate-limit headers, and correlation ID headers"
@@ -82,6 +82,14 @@ curl -fsS "${FRONTEND_URL}/research" | grep "research-workspace-panel" >/dev/nul
 
 echo "Checking Video Studio UI at ${FRONTEND_URL}/video-studio"
 curl -fsS "${FRONTEND_URL}/video-studio" | grep "video-studio-panel" >/dev/null
+
+echo "Checking Video Editing Studio UI at ${FRONTEND_URL}/video-studio/editor"
+editor_status_code="$(curl -sS -o /dev/null -w "%{http_code}" "${FRONTEND_URL}/video-studio/editor")"
+if [[ "${editor_status_code}" != "200" ]]; then
+  echo "Expected HTTP 200 for /video-studio/editor, got ${editor_status_code}" >&2
+  exit 1
+fi
+curl -fsS "${FRONTEND_URL}/video-studio/editor" | grep "editor-auth-required" >/dev/null
 
 echo "Checking Integrations Social Accounts UI at ${FRONTEND_URL}/integrations"
 curl -fsS "${FRONTEND_URL}/integrations" | grep "social-accounts-panel" >/dev/null
@@ -452,6 +460,40 @@ curl -fsS -X POST "${API_URL}/api/v1/videos/${video_job_id}/project/scenes/1/ima
   -H "X-Workspace-ID: ${team_ws_id}" \
   -H "Content-Type: application/json" \
   -d '{"external_asset_id":"unsplash-arch-002"}' | grep '"Cloud architecture diagram and server rack"' >/dev/null
+
+curl -fsS -X PATCH "${API_URL}/api/v1/videos/${video_job_id}/project" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Smoke Editing Studio Project","aspect_ratios":["16:9","9:16"],"branding":{"brand_name":"SmokeBrand","primary_color":"#0EA5E9","watermark_text":"SmokeWM"}}' | grep '"estimated_credits":' >/dev/null
+
+curl -fsS -X POST "${API_URL}/api/v1/videos/${video_job_id}/project/render" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"aspect_ratios":["16:9","9:16"]}' | grep '"validation_status":"passed"' >/dev/null
+
+echo "Checking Publishing OAuth Connect/Refresh/Disconnect at ${API_URL}"
+curl -fsS "${API_URL}/api/v1/publishing/oauth/providers" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"linkedin"' >/dev/null
+
+oauth_connect="$(curl -fsS -X POST "${API_URL}/api/v1/publishing/oauth/connect" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" \
+  -H "Content-Type: application/json" \
+  -d '{"platform":"instagram","account_handle":"@smoke_ig","display_name":"Smoke Instagram","access_token":"smoke-ig-secret-access","refresh_token":"smoke-ig-secret-refresh"}')"
+if printf '%s' "${oauth_connect}" | grep -q "smoke-ig-secret-access"; then
+  echo "Publishing OAuth access token leaked in API response" >&2
+  exit 1
+fi
+oauth_ig_id="$(printf '%s' "${oauth_connect}" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")"
+curl -fsS -X POST "${API_URL}/api/v1/publishing/oauth/accounts/${oauth_ig_id}/refresh" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"has_access_token":true' >/dev/null
+curl -fsS -X DELETE "${API_URL}/api/v1/publishing/oauth/accounts/${oauth_ig_id}" \
+  -H "Authorization: Bearer ${owner_jwt}" \
+  -H "X-Workspace-ID: ${team_ws_id}" | grep '"tokens_removed":true' >/dev/null
 
 echo "Checking Social Account Connection, Publishing Agent Approval Gate, History & Retry at ${API_URL}"
 social_connect="$(curl -fsS -X POST "${API_URL}/api/v1/social/accounts/connect" \
