@@ -157,25 +157,39 @@ export function NotificationCenter() {
             overflowY: "auto",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
             <strong style={{ fontSize: "0.85rem" }}>Activity Feed</strong>
-            {unreadCount > 0 && (
-              <button
-                type="button"
-                data-testid="notification-mark-all-read"
-                onClick={() => void handleMarkAllRead()}
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <Link
+                href="/notifications"
+                data-testid="notification-view-all"
                 style={{
-                  border: "none",
-                  background: "transparent",
                   color: theme.colors.primary,
                   fontSize: "0.75rem",
                   fontWeight: 600,
-                  cursor: "pointer",
+                  textDecoration: "none",
                 }}
               >
-                Mark all read
-              </button>
-            )}
+                View all
+              </Link>
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="notification-mark-all-read"
+                  onClick={() => void handleMarkAllRead()}
+                  style={{
+                    border: "none",
+                    background: "transparent",
+                    color: theme.colors.primary,
+                    fontSize: "0.75rem",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Mark all read
+                </button>
+              )}
+            </div>
           </div>
 
           {!token ? (
