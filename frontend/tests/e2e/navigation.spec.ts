@@ -27,3 +27,20 @@ test("sidebar navigation renders and routes to all 12 module pages", async ({ pa
     await expect(section.getByRole("heading", { name: mod.label, exact: true })).toBeVisible();
   }
 });
+
+test("uses teal accent colour token across CSS variables and active UI", async ({ page }) => {
+  await page.goto("/overview");
+
+  const accentVar = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue("--color-accent").trim()
+  );
+  expect(accentVar.toLowerCase()).toBe("#0d9488");
+
+  await expect(page.getByTestId("nav-link-overview")).toHaveCSS(
+    "border-left-color",
+    "rgb(13, 148, 136)"
+  );
+  await expect(
+    page.getByTestId("module-page-overview").getByText("DiscoverX Studio", { exact: true })
+  ).toHaveCSS("color", "rgb(13, 148, 136)");
+});

@@ -6,7 +6,8 @@ import { theme } from "@/styles/theme";
 describe("theme tokens", () => {
   it("defines the owner design tokens", () => {
     expect(theme.colors.primary).toBe("#111827");
-    expect(theme.colors.accent).toBe("#ea580c");
+    expect(theme.colors.accent).toBe("#0d9488");
+    expect(theme.colors.accentHover).toBe("#0f766e");
     expect(theme.colors.background).toBe("#fbfaf7");
     expect(theme.colors.text).toBe("#111827");
     expect(theme.typography.headingFont).toContain("Fraunces");

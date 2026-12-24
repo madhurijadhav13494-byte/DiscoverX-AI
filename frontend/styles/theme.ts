@@ -6,8 +6,8 @@
 export const theme = {
   colors: {
     primary: "#111827",
-    accent: "#ea580c",
-    accentHover: "#c2410c",
+    accent: "#0d9488",
+    accentHover: "#0f766e",
     background: "#fbfaf7",
     surface: "#ffffff",
     surfaceMuted: "#f4f1ea",
