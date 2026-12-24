@@ -152,99 +152,112 @@ def pgvector_semantic_similarity(
     return scored[:limit]
 
 
-def cluster_article_into_event(
+def _find_existing_event_for_article(db: Session, article_id: uuid.UUID) -> DiscoveryEvent | None:
+    existing_attr = db.scalar(
+        select(EventAttribution).where(EventAttribution.article_id == article_id)
+    )
+    if existing_attr is None:
+        return None
+    return db.scalar(
+        select(DiscoveryEvent).where(DiscoveryEvent.id == existing_attr.discovery_event_id)
+    )
+
+
+def _find_duplicate_target_event(db: Session, duplicate_of_id: uuid.UUID) -> DiscoveryEvent | None:
+    primary_attr = db.scalar(
+        select(EventAttribution).where(EventAttribution.article_id == duplicate_of_id)
+    )
+    if primary_attr is not None:
+        target_event = db.scalar(
+            select(DiscoveryEvent).where(DiscoveryEvent.id == primary_attr.discovery_event_id)
+        )
+        if target_event is not None:
+            return target_event
+    return db.scalar(
+        select(DiscoveryEvent).where(DiscoveryEvent.primary_article_id == duplicate_of_id)
+    )
+
+
+def _resolve_target_event(
     db: Session,
     *,
     article: NormalizedArticle,
-    source: Source,
-    similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
-) -> DiscoveryEvent:
-    """Cluster an article into a DiscoveryEvent with per-source attribution."""
-    existing_attr = db.scalar(
-        select(EventAttribution).where(EventAttribution.article_id == article.id)
-    )
-    if existing_attr is not None:
-        existing_event = db.scalar(
-            select(DiscoveryEvent).where(DiscoveryEvent.id == existing_attr.discovery_event_id)
-        )
-        if existing_event is not None:
-            return existing_event
-
-    article_embedding = (
-        list(article.embedding)
-        if article.embedding
-        else compute_text_embedding(f"{article.title}\n{article.content_text}")
-    )
-
-    target_event: DiscoveryEvent | None = None
+    article_embedding: list[float],
+    similarity_threshold: float,
+) -> tuple[DiscoveryEvent | None, str, float]:
     match_type = article.duplicate_match_type or "primary"
     match_score = article.duplicate_score if article.duplicate_score is not None else 1.0
 
     if article.is_duplicate and article.duplicate_of_id is not None:
-        primary_attr = db.scalar(
-            select(EventAttribution).where(EventAttribution.article_id == article.duplicate_of_id)
-        )
-        if primary_attr is not None:
-            target_event = db.scalar(
-                select(DiscoveryEvent).where(DiscoveryEvent.id == primary_attr.discovery_event_id)
-            )
-        if target_event is None:
-            target_event = db.scalar(
-                select(DiscoveryEvent).where(
-                    DiscoveryEvent.primary_article_id == article.duplicate_of_id
-                )
-            )
+        target_event = _find_duplicate_target_event(db, article.duplicate_of_id)
+        if target_event is not None:
+            return target_event, match_type, match_score
 
-    if target_event is None:
-        similar = pgvector_semantic_similarity(
-            db,
-            workspace_id=article.workspace_id,
-            query_embedding=article_embedding,
-            threshold=similarity_threshold,
-            limit=1,
-        )
-        if similar:
-            target_event, sim_score = similar[0]
-            match_type = "semantic"
-            match_score = sim_score
-
-    created_new = False
-    if target_event is None:
-        categories = classify_discovery(article.title, article.content_text)
-        entities = extract_entities(article.title, article.content_text)
-        target_event = DiscoveryEvent(
-            workspace_id=article.workspace_id,
-            primary_article_id=article.duplicate_of_id or article.id,
-            title=article.title,
-            summary=article.content_text[:600] if article.content_text else "",
-            categories=categories,
-            primary_category=categories[0] if categories else "AI",
-            entities=entities,
-            earliest_published_at=article.published_at,
-            latest_published_at=article.published_at,
-            source_count=1,
-            article_count=1,
-            embedding=article_embedding,
-        )
-        db.add(target_event)
-        db.flush()
-        created_new = True
-
-    attribution = EventAttribution(
+    similar = pgvector_semantic_similarity(
+        db,
         workspace_id=article.workspace_id,
-        discovery_event_id=target_event.id,
-        article_id=article.id,
-        source_id=source.id,
-        source_url=article.canonical_url,
-        publisher=article.publisher,
-        published_at=article.published_at,
-        source_identity=source.source_identity,
-        verification_status=source.verification_status,
-        match_type=match_type,
-        match_score=match_score,
+        query_embedding=article_embedding,
+        threshold=similarity_threshold,
+        limit=1,
     )
-    db.add(attribution)
+    if similar:
+        target_event, sim_score = similar[0]
+        return target_event, "semantic", sim_score
 
+    return None, match_type, match_score
+
+
+def _create_discovery_event(
+    db: Session,
+    *,
+    article: NormalizedArticle,
+    article_embedding: list[float],
+) -> DiscoveryEvent:
+    categories = classify_discovery(article.title, article.content_text)
+    entities = extract_entities(article.title, article.content_text)
+    target_event = DiscoveryEvent(
+        workspace_id=article.workspace_id,
+        primary_article_id=article.duplicate_of_id or article.id,
+        title=article.title,
+        summary=article.content_text[:600] if article.content_text else "",
+        categories=categories,
+        primary_category=categories[0] if categories else "AI",
+        entities=entities,
+        earliest_published_at=article.published_at,
+        latest_published_at=article.published_at,
+        source_count=1,
+        article_count=1,
+        embedding=article_embedding,
+    )
+    db.add(target_event)
+    db.flush()
+    return target_event
+
+
+def _record_event_attribution_and_source(
+    db: Session,
+    *,
+    target_event: DiscoveryEvent,
+    article: NormalizedArticle,
+    source: Source,
+    match_type: str,
+    match_score: float,
+) -> None:
+    db.add(
+        EventAttribution(
+            workspace_id=article.workspace_id,
+            discovery_event_id=target_event.id,
+            article_id=article.id,
+            source_id=source.id,
+            source_url=article.canonical_url,
+            publisher=article.publisher,
+            published_at=article.published_at,
+            source_identity=source.source_identity,
+            verification_status=source.verification_status,
+            match_type=match_type,
+            match_score=match_score,
+        )
+    )
     existing_event_source = db.scalar(
         select(EventSource).where(
             EventSource.discovery_event_id == target_event.id,
@@ -266,6 +279,18 @@ def cluster_article_into_event(
         )
     db.flush()
 
+
+def _merge_unique_tags(existing: list[str] | None, additions: list[str]) -> list[str]:
+    merged = list(existing or [])
+    for tag in additions:
+        if tag not in merged:
+            merged.append(tag)
+    return merged
+
+
+def _refresh_event_metadata(
+    db: Session, *, target_event: DiscoveryEvent, article: NormalizedArticle
+) -> None:
     attrs = db.scalars(
         select(EventAttribution).where(EventAttribution.discovery_event_id == target_event.id)
     ).all()
@@ -274,41 +299,77 @@ def cluster_article_into_event(
     pub_dates = [_ensure_utc(a.published_at) for a in attrs if a.published_at is not None]
     target_event.earliest_published_at = min(pub_dates) if pub_dates else None
     target_event.latest_published_at = max(pub_dates) if pub_dates else None
-
-    merged_categories = list(target_event.categories or [])
-    for cat in classify_discovery(article.title, article.content_text):
-        if cat not in merged_categories:
-            merged_categories.append(cat)
-    target_event.categories = merged_categories
-
-    merged_entities = list(target_event.entities or [])
-    for ent in extract_entities(article.title, article.content_text):
-        if ent not in merged_entities:
-            merged_entities.append(ent)
-    target_event.entities = merged_entities
-
+    target_event.categories = _merge_unique_tags(
+        target_event.categories, classify_discovery(article.title, article.content_text)
+    )
+    target_event.entities = _merge_unique_tags(
+        target_event.entities, extract_entities(article.title, article.content_text)
+    )
     db.add(target_event)
     db.flush()
 
-    now = datetime.now(UTC)
+
+def cluster_article_into_event(
+    db: Session,
+    *,
+    article: NormalizedArticle,
+    source: Source,
+    similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
+) -> DiscoveryEvent:
+    """Cluster an article into a DiscoveryEvent with per-source attribution."""
+    existing_event = _find_existing_event_for_article(db, article.id)
+    if existing_event is not None:
+        return existing_event
+
+    article_embedding = (
+        list(article.embedding)
+        if article.embedding
+        else compute_text_embedding(f"{article.title}\n{article.content_text}")
+    )
+
+    target_event, match_type, match_score = _resolve_target_event(
+        db,
+        article=article,
+        article_embedding=article_embedding,
+        similarity_threshold=similarity_threshold,
+    )
+
+    created_new = target_event is None
+    if target_event is None:
+        target_event = _create_discovery_event(
+            db, article=article, article_embedding=article_embedding
+        )
+
+    _record_event_attribution_and_source(
+        db,
+        target_event=target_event,
+        article=article,
+        source=source,
+        match_type=match_type,
+        match_score=match_score,
+    )
+    _refresh_event_metadata(db, target_event=target_event, article=article)
+
+    publisher_label = article.publisher or source.name
+    summary = (
+        f"Created discovery event from {publisher_label}"
+        if created_new
+        else f"Clustered {match_type} attribution from {publisher_label}"
+    )
     db.add(
         DiscoveryEventHistory(
             workspace_id=target_event.workspace_id,
             discovery_event_id=target_event.id,
             event_type="event_created" if created_new else "attribution_added",
             actor="clustering_engine",
-            summary=(
-                f"Created discovery event from {article.publisher or source.name}"
-                if created_new
-                else f"Clustered {match_type} attribution from {article.publisher or source.name}"
-            ),
+            summary=summary,
             metadata_json={
                 "source_id": str(source.id),
                 "article_id": str(article.id),
                 "match_type": match_type,
                 "match_score": match_score,
             },
-            occurred_at=now,
+            occurred_at=datetime.now(UTC),
         )
     )
     db.commit()

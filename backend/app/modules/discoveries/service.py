@@ -193,22 +193,32 @@ def _build_preference_signals(
     return saved_cats, saved_ents, dismissed_cats, dismissed_ents, followed_topics
 
 
-def _score_personalized_event(
-    event: DiscoveryEvent,
-    *,
-    interaction: InteractionType | None,
-    saved_cats: set[str],
-    saved_ents: set[str],
-    dismissed_cats: set[str],
-    dismissed_ents: set[str],
-    followed_topics: list[str],
-) -> tuple[float, list[str]]:
-    """Rule-based personalized ranking score with explainable reasons."""
-    base = (
+def _compute_base_personalized_score(event: DiscoveryEvent) -> float:
+    return (
         0.45 * float(event.importance_score or 0.0)
         + 0.35 * float(event.trending_score or 0.0)
         + 0.20 * float(event.content_opportunity_score or 0.0)
     )
+
+
+def _event_category_and_entity_sets(event: DiscoveryEvent) -> tuple[set[str], set[str]]:
+    ev_cats = {c.lower() for c in (event.categories or []) if c}
+    if event.primary_category:
+        ev_cats.add(event.primary_category.lower())
+    ev_ents = {e.lower() for e in (event.entities or []) if e}
+    return ev_cats, ev_ents
+
+
+def _compute_positive_boosts(
+    event: DiscoveryEvent,
+    *,
+    interaction: InteractionType | None,
+    ev_cats: set[str],
+    ev_ents: set[str],
+    saved_cats: set[str],
+    saved_ents: set[str],
+    followed_topics: list[str],
+) -> tuple[float, list[str]]:
     boost = 0.0
     reasons: list[str] = []
 
@@ -216,11 +226,6 @@ def _score_personalized_event(
     if matched_topics:
         boost += 0.25
         reasons.append(f"Followed topic: {matched_topics[0]}")
-
-    ev_cats = {c.lower() for c in (event.categories or []) if c}
-    if event.primary_category:
-        ev_cats.add(event.primary_category.lower())
-    ev_ents = {e.lower() for e in (event.entities or []) if e}
 
     if ev_ents & saved_ents:
         boost += 0.25
@@ -234,18 +239,60 @@ def _score_personalized_event(
         boost += 0.10
         reasons.append("Saved by you")
 
+    return boost, reasons
+
+
+def _compute_negative_penalties(
+    *,
+    interaction: InteractionType | None,
+    ev_cats: set[str],
+    ev_ents: set[str],
+    dismissed_cats: set[str],
+    dismissed_ents: set[str],
+) -> float:
+    penalty = 0.0
     if ev_ents & dismissed_ents:
-        boost -= 0.25
+        penalty -= 0.25
     elif ev_cats & dismissed_cats:
-        boost -= 0.20
-
+        penalty -= 0.20
     if interaction == "dismissed":
-        boost -= 0.50
+        penalty -= 0.50
+    return penalty
 
+
+def _score_personalized_event(
+    event: DiscoveryEvent,
+    *,
+    interaction: InteractionType | None,
+    saved_cats: set[str],
+    saved_ents: set[str],
+    dismissed_cats: set[str],
+    dismissed_ents: set[str],
+    followed_topics: list[str],
+) -> tuple[float, list[str]]:
+    """Rule-based personalized ranking score with explainable reasons."""
+    base = _compute_base_personalized_score(event)
+    ev_cats, ev_ents = _event_category_and_entity_sets(event)
+    boost, reasons = _compute_positive_boosts(
+        event,
+        interaction=interaction,
+        ev_cats=ev_cats,
+        ev_ents=ev_ents,
+        saved_cats=saved_cats,
+        saved_ents=saved_ents,
+        followed_topics=followed_topics,
+    )
+    penalty = _compute_negative_penalties(
+        interaction=interaction,
+        ev_cats=ev_cats,
+        ev_ents=ev_ents,
+        dismissed_cats=dismissed_cats,
+        dismissed_ents=dismissed_ents,
+    )
     if not reasons:
         reasons.append("High importance and trending score")
 
-    score = round(max(0.0, min(1.0, base + boost)), 4)
+    score = round(max(0.0, min(1.0, base + boost + penalty)), 4)
     return score, reasons
 
 
@@ -265,6 +312,86 @@ def _sort_key(
     if sort == "important":
         return (float(event.importance_score or 0.0), latest_ts)
     return (latest_ts, created_ts)
+
+
+def _load_followed_topics(db: Session, *, workspace_id: uuid.UUID, user_id: uuid.UUID) -> list[str]:
+    return [
+        tf.topic
+        for tf in db.scalars(
+            select(TopicFollow).where(
+                TopicFollow.workspace_id == workspace_id,
+                TopicFollow.user_id == user_id,
+            )
+        ).all()
+    ]
+
+
+def _event_matches_category(ev: DiscoveryEvent, category: str | None) -> bool:
+    if not category:
+        return True
+    cat_lower = category.strip().lower()
+    cats = [c.lower() for c in (ev.categories or [])]
+    return (ev.primary_category or "").lower() == cat_lower or cat_lower in cats
+
+
+def _event_matches_date_range(
+    ev: DiscoveryEvent, from_utc: datetime | None, to_utc: datetime | None
+) -> bool:
+    ev_date = _ensure_utc(ev.latest_published_at or ev.earliest_published_at or ev.created_at)
+    if ev_date is None:
+        return True
+    if from_utc is not None and ev_date < from_utc:
+        return False
+    if to_utc is not None and ev_date > to_utc:
+        return False
+    return True
+
+
+def _event_matches_follow_filters(
+    ev: DiscoveryEvent,
+    *,
+    followed_topic: str | None,
+    followed_only: bool,
+    followed_topics: list[str],
+) -> bool:
+    if followed_topic and not _event_matches_topic(ev, followed_topic):
+        return False
+    if not followed_only:
+        return True
+    return bool(followed_topics) and any(_event_matches_topic(ev, t) for t in followed_topics)
+
+
+def _event_matches_feed_filters(
+    ev: DiscoveryEvent,
+    *,
+    itype: InteractionType | None,
+    category: str | None,
+    source_id: uuid.UUID | None,
+    source: str | None,
+    from_utc: datetime | None,
+    to_utc: datetime | None,
+    followed_topic: str | None,
+    followed_only: bool,
+    followed_topics: list[str],
+    saved_only: bool,
+    include_dismissed: bool,
+) -> bool:
+    if saved_only and itype != "saved":
+        return False
+    if not include_dismissed and itype == "dismissed":
+        return False
+    if not _event_matches_category(ev, category):
+        return False
+    if not _event_matches_source(ev, source_id, source):
+        return False
+    if not _event_matches_date_range(ev, from_utc, to_utc):
+        return False
+    return _event_matches_follow_filters(
+        ev,
+        followed_topic=followed_topic,
+        followed_only=followed_only,
+        followed_topics=followed_topics,
+    )
 
 
 def list_discoveries_feed(
@@ -298,15 +425,7 @@ def list_discoveries_feed(
         _ = ev.attributions
 
     interactions = _load_user_interactions_map(db, workspace_id=workspace_id, user_id=user_id)
-    followed_topics = [
-        tf.topic
-        for tf in db.scalars(
-            select(TopicFollow).where(
-                TopicFollow.workspace_id == workspace_id,
-                TopicFollow.user_id == user_id,
-            )
-        ).all()
-    ]
+    followed_topics = _load_followed_topics(db, workspace_id=workspace_id, user_id=user_id)
 
     saved_cats, saved_ents, dismissed_cats, dismissed_ents, _ = _build_preference_signals(
         events, interactions, followed_topics
@@ -326,40 +445,24 @@ def list_discoveries_feed(
 
     from_utc = _ensure_utc(date_from)
     to_utc = _ensure_utc(date_to)
-
-    filtered: list[DiscoveryEvent] = []
-    for ev in events:
-        itype = interactions.get(ev.id)
-        if saved_only and itype != "saved":
-            continue
-        if not include_dismissed and itype == "dismissed":
-            continue
-
-        if category:
-            cat_lower = category.strip().lower()
-            cats = [c.lower() for c in (ev.categories or [])]
-            if (ev.primary_category or "").lower() != cat_lower and cat_lower not in cats:
-                continue
-
-        if not _event_matches_source(ev, source_id, source):
-            continue
-
-        ev_date = _ensure_utc(ev.latest_published_at or ev.earliest_published_at or ev.created_at)
-        if from_utc is not None and ev_date is not None and ev_date < from_utc:
-            continue
-        if to_utc is not None and ev_date is not None and ev_date > to_utc:
-            continue
-
-        if followed_topic and not _event_matches_topic(ev, followed_topic):
-            continue
-
-        if followed_only:
-            if not followed_topics or not any(
-                _event_matches_topic(ev, topic) for topic in followed_topics
-            ):
-                continue
-
-        filtered.append(ev)
+    filtered = [
+        ev
+        for ev in events
+        if _event_matches_feed_filters(
+            ev,
+            itype=interactions.get(ev.id),
+            category=category,
+            source_id=source_id,
+            source=source,
+            from_utc=from_utc,
+            to_utc=to_utc,
+            followed_topic=followed_topic,
+            followed_only=followed_only,
+            followed_topics=followed_topics,
+            saved_only=saved_only,
+            include_dismissed=include_dismissed,
+        )
+    ]
 
     filtered.sort(key=lambda e: _sort_key(e, sort, personalized_scores), reverse=True)
 
@@ -654,6 +757,73 @@ def get_search_suggestions(
     )
 
 
+def _build_event_search_haystack(ev: DiscoveryEvent) -> tuple[str, str, str, str]:
+    title_l = (ev.title or "").lower()
+    summary_l = (ev.summary or "").lower()
+    cats_l = " ".join([ev.primary_category or "", *(ev.categories or [])]).lower()
+    ents_l = " ".join(ev.entities or []).lower()
+    pubs_l = " ".join(
+        f"{a.publisher or ''} {a.source_identity or ''}" for a in (ev.attributions or [])
+    ).lower()
+    full_haystack = f"{title_l} {summary_l} {cats_l} {ents_l} {pubs_l}"
+    return title_l, cats_l, ents_l, full_haystack
+
+
+def _compute_search_relevance(
+    cleaned: str, tokens: list[str], title_l: str, cats_l: str, ents_l: str
+) -> int:
+    if not cleaned:
+        return 0
+    relevance = 0
+    q_lower = cleaned.lower()
+    if q_lower in title_l:
+        relevance += 4
+    if q_lower in ents_l or q_lower in cats_l:
+        relevance += 3
+    for tok in tokens:
+        if tok in title_l:
+            relevance += 2
+        elif tok in ents_l or tok in cats_l:
+            relevance += 1
+    return relevance
+
+
+def _score_search_candidate(
+    ev: DiscoveryEvent,
+    *,
+    cleaned: str,
+    tokens: list[str],
+    category: str | None,
+    include_dismissed: bool,
+    itype: InteractionType | None,
+    saved_cats: set[str],
+    saved_ents: set[str],
+    dismissed_cats: set[str],
+    dismissed_ents: set[str],
+    followed_topics: list[str],
+) -> tuple[int, float, DiscoveryEvent, float, list[str]] | None:
+    if not include_dismissed and itype == "dismissed":
+        return None
+    if not _event_matches_category(ev, category):
+        return None
+
+    title_l, cats_l, ents_l, full_haystack = _build_event_search_haystack(ev)
+    if tokens and not all(tok in full_haystack for tok in tokens):
+        return None
+
+    relevance = _compute_search_relevance(cleaned, tokens, title_l, cats_l, ents_l)
+    rec_score, rec_reasons = _score_personalized_event(
+        ev,
+        interaction=itype,
+        saved_cats=saved_cats,
+        saved_ents=saved_ents,
+        dismissed_cats=dismissed_cats,
+        dismissed_ents=dismissed_ents,
+        followed_topics=followed_topics,
+    )
+    return (relevance, rec_score, ev, rec_score, rec_reasons)
+
+
 def search_discoveries(
     db: Session,
     *,
@@ -677,66 +847,28 @@ def search_discoveries(
         _ = ev.attributions
 
     interactions = _load_user_interactions_map(db, workspace_id=workspace_id, user_id=user_id)
-    followed_topics = [
-        tf.topic
-        for tf in db.scalars(
-            select(TopicFollow).where(
-                TopicFollow.workspace_id == workspace_id,
-                TopicFollow.user_id == user_id,
-            )
-        ).all()
-    ]
+    followed_topics = _load_followed_topics(db, workspace_id=workspace_id, user_id=user_id)
     saved_cats, saved_ents, dismissed_cats, dismissed_ents, _ = _build_preference_signals(
         events, interactions, followed_topics
     )
 
     scored_matches: list[tuple[int, float, DiscoveryEvent, float, list[str]]] = []
     for ev in events:
-        itype = interactions.get(ev.id)
-        if not include_dismissed and itype == "dismissed":
-            continue
-
-        if category:
-            cat_lower = category.strip().lower()
-            cats = [c.lower() for c in (ev.categories or [])]
-            if (ev.primary_category or "").lower() != cat_lower and cat_lower not in cats:
-                continue
-
-        title_l = (ev.title or "").lower()
-        summary_l = (ev.summary or "").lower()
-        cats_l = " ".join([ev.primary_category or "", *(ev.categories or [])]).lower()
-        ents_l = " ".join(ev.entities or []).lower()
-        pubs_l = " ".join(
-            f"{a.publisher or ''} {a.source_identity or ''}" for a in (ev.attributions or [])
-        ).lower()
-        full_haystack = f"{title_l} {summary_l} {cats_l} {ents_l} {pubs_l}"
-
-        if tokens and not all(tok in full_haystack for tok in tokens):
-            continue
-
-        relevance = 0
-        if cleaned:
-            q_lower = cleaned.lower()
-            if q_lower in title_l:
-                relevance += 4
-            if q_lower in ents_l or q_lower in cats_l:
-                relevance += 3
-            for tok in tokens:
-                if tok in title_l:
-                    relevance += 2
-                elif tok in ents_l or tok in cats_l:
-                    relevance += 1
-
-        rec_score, rec_reasons = _score_personalized_event(
+        candidate = _score_search_candidate(
             ev,
-            interaction=itype,
+            cleaned=cleaned,
+            tokens=tokens,
+            category=category,
+            include_dismissed=include_dismissed,
+            itype=interactions.get(ev.id),
             saved_cats=saved_cats,
             saved_ents=saved_ents,
             dismissed_cats=dismissed_cats,
             dismissed_ents=dismissed_ents,
             followed_topics=followed_topics,
         )
-        scored_matches.append((relevance, rec_score, ev, rec_score, rec_reasons))
+        if candidate is not None:
+            scored_matches.append(candidate)
 
     scored_matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
     total_count = len(scored_matches)

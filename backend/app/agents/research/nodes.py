@@ -36,74 +36,88 @@ def _record_tool(state: ResearchGraphState, tool_name: str) -> list[str]:
     return tools
 
 
+_VALID_VERIFICATION_STATUSES = {"verified", "partially_verified", "unverified"}
+
+
+def _resolve_verification_status(status: str | None) -> str:
+    if status in _VALID_VERIFICATION_STATUSES:
+        return status
+    return "partially_verified"
+
+
+def _resolve_source_type(url: str | None, default_type: str) -> str:
+    if url:
+        lowered = url.lower()
+        if "docs" in lowered or "github" in lowered:
+            return "documentation"
+    return default_type
+
+
+def _build_attributed_primary(
+    event: Any, attr: Any, article: Any
+) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+    title = article.title if article is not None else event.title
+    url = attr.source_url or (article.canonical_url if article is not None else None)
+    published_at = attr.published_at or (article.published_at if article is not None else None)
+    content_text = article.content_text if article is not None else None
+    excerpt = (content_text or event.summary)[:280]
+    published_iso = _serialize_dt(published_at)
+
+    primary_source = {
+        "title": title,
+        "url": url,
+        "publisher": attr.publisher,
+        "published_at": published_iso,
+        "source_type": _resolve_source_type(url, "primary_announcement"),
+        "verification_status": _resolve_verification_status(attr.verification_status),
+    }
+    primary_citation = {
+        "source_title": title,
+        "source_url": url,
+        "publisher": attr.publisher,
+        "published_at": published_iso,
+        "excerpt": excerpt or event.title,
+    }
+    return primary_source, primary_citation, content_text
+
+
+def _build_fallback_primary(event: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    published_iso = _serialize_dt(event.earliest_published_at)
+    primary_source = {
+        "title": event.title,
+        "url": None,
+        "publisher": None,
+        "published_at": published_iso,
+        "source_type": "primary_announcement",
+        "verification_status": "partially_verified",
+    }
+    primary_citation = {
+        "source_title": event.title,
+        "source_url": None,
+        "publisher": None,
+        "published_at": published_iso,
+        "excerpt": (event.summary or event.title)[:280],
+    }
+    return primary_source, primary_citation
+
+
 def retrieve_original_announcement_node(state: ResearchGraphState) -> ResearchGraphState:
     """Node 1: Retrieve the primary announcement source and citation without fabricating dates."""
     event = state["event"]
     attributions = state.get("attributions") or []
     articles_by_id = state.get("articles_by_id") or {}
-
-    sources: list[dict[str, Any]] = []
     source_texts: list[str] = []
-    primary_citation: dict[str, Any] | None = None
-    primary_source: dict[str, Any] | None = None
 
     if attributions:
         attr = attributions[0]
         article = articles_by_id.get(attr.article_id)
-        title = article.title if article is not None else event.title
-        url = attr.source_url or (article.canonical_url if article is not None else None)
-        published_at = attr.published_at or (article.published_at if article is not None else None)
-        excerpt = (
-            (article.content_text or event.summary)[:280]
-            if article is not None
-            else event.summary[:280]
+        primary_source, primary_citation, content_text = _build_attributed_primary(
+            event, attr, article
         )
-        if article is not None and article.content_text:
-            source_texts.append(article.content_text)
-
-        v_status = (
-            attr.verification_status
-            if attr.verification_status in {"verified", "partially_verified", "unverified"}
-            else "partially_verified"
-        )
-        src_type = (
-            "documentation"
-            if url and ("docs" in url.lower() or "github" in url.lower())
-            else "primary_announcement"
-        )
-        primary_source = {
-            "title": title,
-            "url": url,
-            "publisher": attr.publisher,
-            "published_at": _serialize_dt(published_at),
-            "source_type": src_type,
-            "verification_status": v_status,
-        }
-        sources.append(primary_source)
-        primary_citation = {
-            "source_title": title,
-            "source_url": url,
-            "publisher": attr.publisher,
-            "published_at": _serialize_dt(published_at),
-            "excerpt": excerpt or event.title,
-        }
+        if content_text:
+            source_texts.append(content_text)
     else:
-        primary_source = {
-            "title": event.title,
-            "url": None,
-            "publisher": None,
-            "published_at": _serialize_dt(event.earliest_published_at),
-            "source_type": "primary_announcement",
-            "verification_status": "partially_verified",
-        }
-        sources.append(primary_source)
-        primary_citation = {
-            "source_title": event.title,
-            "source_url": None,
-            "publisher": None,
-            "published_at": _serialize_dt(event.earliest_published_at),
-            "excerpt": (event.summary or event.title)[:280],
-        }
+        primary_source, primary_citation = _build_fallback_primary(event)
 
     if event.summary:
         source_texts.append(event.summary)
@@ -112,7 +126,7 @@ def retrieve_original_announcement_node(state: ResearchGraphState) -> ResearchGr
         **state,
         "primary_source": primary_source,
         "primary_citation": primary_citation,
-        "sources": sources,
+        "sources": [primary_source],
         "source_texts": source_texts,
         "tools_used": _record_tool(state, "retrieve_original_announcement"),
         "steps_taken": (state.get("steps_taken") or 0) + 1,

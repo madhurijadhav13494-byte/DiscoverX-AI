@@ -251,6 +251,172 @@ class OpenRouterProvider:
                 raise ProviderError(f"OpenRouter returned invalid payload for {model_cfg.model_id}")
             return data
 
+    @staticmethod
+    def _build_messages(prompt: str, system_prompt: str | None) -> list[dict[str, str]]:
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        return messages
+
+    @staticmethod
+    def _generate_offline_response(
+        requested_cfg: ModelConfig,
+        prompt: str,
+        system_prompt: str | None,
+        t0: float,
+    ) -> ProviderResponse:
+        input_tokens = estimate_tokens((system_prompt or "") + " " + prompt)
+        content = prompt.strip()
+        output_tokens = estimate_tokens(content)
+        return ProviderResponse(
+            model_used=requested_cfg.model_id,
+            provider=requested_cfg.provider,
+            content=content,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens,
+            estimated_cost_usd=estimate_cost_usd(
+                requested_cfg.model_id, input_tokens, output_tokens
+            ),
+            duration_ms=max(1, int((time.monotonic() - t0) * 1000)),
+            retries=0,
+            failures=0,
+            fallback_used=False,
+            attempts=[{"model": requested_cfg.model_id, "status": "completed", "attempt": 1}],
+        )
+
+    @staticmethod
+    def _build_success_response(
+        *,
+        data: dict[str, Any],
+        model_cfg: ModelConfig,
+        prompt: str,
+        system_prompt: str | None,
+        attempt_num: int,
+        attempt_t0: float,
+        t0: float,
+        chain_idx: int,
+        counters: dict[str, int],
+        attempts: list[dict[str, Any]],
+    ) -> ProviderResponse:
+        choices = data["choices"]
+        message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+        content = str(message.get("content") or "").strip()
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        fallback_in = estimate_tokens((system_prompt or "") + " " + prompt)
+        input_tokens = int(usage.get("prompt_tokens") or fallback_in)
+        output_tokens = int(usage.get("completion_tokens") or estimate_tokens(content or "ok"))
+        total_tokens = int(usage.get("total_tokens") or (input_tokens + output_tokens))
+        cost_usd = estimate_cost_usd(model_cfg.model_id, input_tokens, output_tokens)
+        attempts.append(
+            {
+                "model": model_cfg.model_id,
+                "provider": model_cfg.provider,
+                "status": "completed",
+                "attempt": attempt_num,
+                "duration_ms": max(1, int((time.monotonic() - attempt_t0) * 1000)),
+            }
+        )
+        return ProviderResponse(
+            model_used=model_cfg.model_id,
+            provider=model_cfg.provider,
+            content=content,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            estimated_cost_usd=cost_usd,
+            duration_ms=max(1, int((time.monotonic() - t0) * 1000)),
+            retries=counters["retries"],
+            failures=counters["failures"],
+            fallback_used=chain_idx > 0,
+            attempts=attempts,
+        )
+
+    def _record_failed_attempt(
+        self,
+        *,
+        model_cfg: ModelConfig,
+        attempt_num: int,
+        attempt_t0: float,
+        status: str,
+        error: str,
+        counters: dict[str, int],
+        attempts: list[dict[str, Any]],
+    ) -> None:
+        counters["failures"] += 1
+        if attempt_num <= self.max_retries:
+            counters["retries"] += 1
+        attempts.append(
+            {
+                "model": model_cfg.model_id,
+                "provider": model_cfg.provider,
+                "status": status,
+                "attempt": attempt_num,
+                "error": error,
+                "duration_ms": max(1, int((time.monotonic() - attempt_t0) * 1000)),
+            }
+        )
+
+    def _attempt_model_with_retries(
+        self,
+        *,
+        model_cfg: ModelConfig,
+        messages: list[dict[str, str]],
+        prompt: str,
+        system_prompt: str | None,
+        max_tokens: int,
+        temperature: float,
+        effective_timeout: float,
+        t0: float,
+        chain_idx: int,
+        counters: dict[str, int],
+        attempts: list[dict[str, Any]],
+    ) -> ProviderResponse | None:
+        for attempt_num in range(1, self.max_retries + 2):
+            attempt_t0 = time.monotonic()
+            try:
+                data = self._call_openrouter(
+                    model_cfg=model_cfg,
+                    messages=messages,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    timeout_seconds=effective_timeout,
+                )
+                return self._build_success_response(
+                    data=data,
+                    model_cfg=model_cfg,
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    attempt_num=attempt_num,
+                    attempt_t0=attempt_t0,
+                    t0=t0,
+                    chain_idx=chain_idx,
+                    counters=counters,
+                    attempts=attempts,
+                )
+            except httpx.TimeoutException as exc:
+                self._record_failed_attempt(
+                    model_cfg=model_cfg,
+                    attempt_num=attempt_num,
+                    attempt_t0=attempt_t0,
+                    status="timeout",
+                    error=str(exc) or "request timed out",
+                    counters=counters,
+                    attempts=attempts,
+                )
+            except ProviderError as exc:
+                self._record_failed_attempt(
+                    model_cfg=model_cfg,
+                    attempt_num=attempt_num,
+                    attempt_t0=attempt_t0,
+                    status="failed",
+                    error=str(exc),
+                    counters=counters,
+                    attempts=attempts,
+                )
+        return None
+
     def generate(
         self,
         prompt: str,
@@ -269,35 +435,12 @@ class OpenRouterProvider:
 
         # Deterministic offline verifier mode or missing API key
         if requested_cfg.provider == "internal" or not self.api_key:
-            input_tokens = estimate_tokens((system_prompt or "") + " " + prompt)
-            content = prompt.strip()
-            output_tokens = estimate_tokens(content)
-            return ProviderResponse(
-                model_used=requested_cfg.model_id,
-                provider=requested_cfg.provider,
-                content=content,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                total_tokens=input_tokens + output_tokens,
-                estimated_cost_usd=estimate_cost_usd(
-                    requested_cfg.model_id, input_tokens, output_tokens
-                ),
-                duration_ms=max(1, int((time.monotonic() - t0) * 1000)),
-                retries=0,
-                failures=0,
-                fallback_used=False,
-                attempts=[{"model": requested_cfg.model_id, "status": "completed", "attempt": 1}],
-            )
+            return self._generate_offline_response(requested_cfg, prompt, system_prompt, t0)
 
-        messages: list[dict[str, str]] = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
-
+        messages = self._build_messages(prompt, system_prompt)
         chain = self._build_model_chain(requested_model, fallback_models)
         attempts: list[dict[str, Any]] = []
-        total_retries = 0
-        total_failures = 0
+        counters = {"retries": 0, "failures": 0}
 
         for chain_idx, candidate_id in enumerate(chain):
             model_cfg = get_model_config(candidate_id)
@@ -308,82 +451,23 @@ class OpenRouterProvider:
                 if timeout_seconds is not None
                 else min(self.timeout_seconds, model_cfg.timeout_seconds)
             )
-            for attempt_num in range(1, self.max_retries + 2):
-                attempt_t0 = time.monotonic()
-                try:
-                    data = self._call_openrouter(
-                        model_cfg=model_cfg,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        timeout_seconds=effective_timeout,
-                    )
-                    choices = data["choices"]
-                    message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
-                    content = str(message.get("content") or "").strip()
-                    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-                    input_tokens = int(
-                        usage.get("prompt_tokens")
-                        or estimate_tokens((system_prompt or "") + " " + prompt)
-                    )
-                    output_tokens = int(
-                        usage.get("completion_tokens") or estimate_tokens(content or "ok")
-                    )
-                    total_tokens = int(usage.get("total_tokens") or (input_tokens + output_tokens))
-                    cost_usd = estimate_cost_usd(model_cfg.model_id, input_tokens, output_tokens)
-                    attempts.append(
-                        {
-                            "model": model_cfg.model_id,
-                            "provider": model_cfg.provider,
-                            "status": "completed",
-                            "attempt": attempt_num,
-                            "duration_ms": max(1, int((time.monotonic() - attempt_t0) * 1000)),
-                        }
-                    )
-                    return ProviderResponse(
-                        model_used=model_cfg.model_id,
-                        provider=model_cfg.provider,
-                        content=content,
-                        input_tokens=input_tokens,
-                        output_tokens=output_tokens,
-                        total_tokens=total_tokens,
-                        estimated_cost_usd=cost_usd,
-                        duration_ms=max(1, int((time.monotonic() - t0) * 1000)),
-                        retries=total_retries,
-                        failures=total_failures,
-                        fallback_used=chain_idx > 0,
-                        attempts=attempts,
-                    )
-                except httpx.TimeoutException as exc:
-                    total_failures += 1
-                    if attempt_num <= self.max_retries:
-                        total_retries += 1
-                    attempts.append(
-                        {
-                            "model": model_cfg.model_id,
-                            "provider": model_cfg.provider,
-                            "status": "timeout",
-                            "attempt": attempt_num,
-                            "error": str(exc) or "request timed out",
-                            "duration_ms": max(1, int((time.monotonic() - attempt_t0) * 1000)),
-                        }
-                    )
-                except ProviderError as exc:
-                    total_failures += 1
-                    if attempt_num <= self.max_retries:
-                        total_retries += 1
-                    attempts.append(
-                        {
-                            "model": model_cfg.model_id,
-                            "provider": model_cfg.provider,
-                            "status": "failed",
-                            "attempt": attempt_num,
-                            "error": str(exc),
-                            "duration_ms": max(1, int((time.monotonic() - attempt_t0) * 1000)),
-                        }
-                    )
+            response = self._attempt_model_with_retries(
+                model_cfg=model_cfg,
+                messages=messages,
+                prompt=prompt,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                effective_timeout=effective_timeout,
+                t0=t0,
+                chain_idx=chain_idx,
+                counters=counters,
+                attempts=attempts,
+            )
+            if response is not None:
+                return response
 
         raise ProviderExhaustedError(
-            f"All AI models in chain {chain} failed after {total_failures} failures",
+            f"All AI models in chain {chain} failed after {counters['failures']} failures",
             attempts=attempts,
         )

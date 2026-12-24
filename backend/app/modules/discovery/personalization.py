@@ -504,50 +504,54 @@ def dismiss_discovery_personalization_endpoint(
     )
 
 
-@router.get("/recommendations", response_model=RecommendationFeedResponse)
-def get_rule_based_recommendations_endpoint(
-    context: Annotated[AuthContext, Depends(get_workspace_context)],
-    db: Annotated[Session, Depends(get_db)],
-    limit: Annotated[int, Query(ge=1, le=100)] = 20,
-) -> RecommendationFeedResponse:
-    """Return rule-based personalized discovery recommendations for the active user."""
+def _load_user_preference_filters(
+    db: Session, *, workspace_id: uuid.UUID, user_id: uuid.UUID
+) -> tuple[set[str], set[str], set[str], float]:
     pref = db.scalar(
         select(UserPreference).where(
-            UserPreference.workspace_id == context.workspace_id,
-            UserPreference.user_id == context.user_id,
+            UserPreference.workspace_id == workspace_id,
+            UserPreference.user_id == user_id,
         )
     )
-    preferred_cats = {c.lower() for c in (pref.preferred_categories if pref else [])}
-    muted_cats = {c.lower() for c in (pref.muted_categories if pref else [])}
-    muted_sources = {s.lower() for s in (pref.muted_sources if pref else [])}
-    min_importance = float(pref.min_importance_score) if pref else 0.0
+    if pref is None:
+        return set(), set(), set(), 0.0
+    preferred_cats = {c.lower() for c in pref.preferred_categories}
+    muted_cats = {c.lower() for c in pref.muted_categories}
+    muted_sources = {s.lower() for s in pref.muted_sources}
+    return preferred_cats, muted_cats, muted_sources, float(pref.min_importance_score)
 
-    user_topics = list(
-        db.scalars(
-            select(UserTopic).where(
-                UserTopic.workspace_id == context.workspace_id,
-                UserTopic.user_id == context.user_id,
-                UserTopic.is_active.is_(True),
-            )
-        ).all()
-    )
+
+def _load_topic_weights(
+    db: Session, *, workspace_id: uuid.UUID, user_id: uuid.UUID
+) -> dict[str, float]:
+    user_topics = db.scalars(
+        select(UserTopic).where(
+            UserTopic.workspace_id == workspace_id,
+            UserTopic.user_id == user_id,
+            UserTopic.is_active.is_(True),
+        )
+    ).all()
     topic_weights: dict[str, float] = {t.topic.lower(): float(t.weight) for t in user_topics}
-    for legacy_follow in db.scalars(
+    legacy_follows = db.scalars(
         select(TopicFollow).where(
-            TopicFollow.workspace_id == context.workspace_id,
-            TopicFollow.user_id == context.user_id,
+            TopicFollow.workspace_id == workspace_id,
+            TopicFollow.user_id == user_id,
         )
-    ).all():
+    ).all()
+    for legacy_follow in legacy_follows:
         topic_weights.setdefault(legacy_follow.topic.lower(), 1.0)
+    return topic_weights
 
-    interactions = list(
-        db.scalars(
-            select(DiscoveryInteraction).where(
-                DiscoveryInteraction.workspace_id == context.workspace_id,
-                DiscoveryInteraction.user_id == context.user_id,
-            )
-        ).all()
-    )
+
+def _load_interaction_and_saved_ids(
+    db: Session, *, workspace_id: uuid.UUID, user_id: uuid.UUID
+) -> tuple[dict[uuid.UUID, str], set[uuid.UUID]]:
+    interactions = db.scalars(
+        select(DiscoveryInteraction).where(
+            DiscoveryInteraction.workspace_id == workspace_id,
+            DiscoveryInteraction.user_id == user_id,
+        )
+    ).all()
     interaction_map: dict[uuid.UUID, str] = {
         row.discovery_event_id: row.interaction_type for row in interactions
     }
@@ -555,87 +559,120 @@ def get_rule_based_recommendations_endpoint(
         row.discovery_event_id
         for row in db.scalars(
             select(SavedDiscovery).where(
-                SavedDiscovery.workspace_id == context.workspace_id,
-                SavedDiscovery.user_id == context.user_id,
+                SavedDiscovery.workspace_id == workspace_id,
+                SavedDiscovery.user_id == user_id,
             )
         ).all()
     }
     for event_id, itype in interaction_map.items():
         if itype == "saved":
             saved_ids.add(event_id)
+    return interaction_map, saved_ids
 
-    events = list(
-        db.scalars(
-            select(DiscoveryEvent).where(DiscoveryEvent.workspace_id == context.workspace_id)
-        ).all()
-    )
+
+def _collect_saved_affinity(
+    events: list[DiscoveryEvent], saved_ids: set[uuid.UUID]
+) -> tuple[set[str], set[str]]:
     saved_categories: set[str] = set()
     saved_entities: set[str] = set()
     for ev in events:
-        if ev.id in saved_ids:
-            if ev.primary_category:
-                saved_categories.add(ev.primary_category.lower())
-            saved_categories.update(c.lower() for c in (ev.categories or []))
-            saved_entities.update(e.lower() for e in (ev.entities or []))
-
-    scored: list[tuple[float, DiscoveryCardSummary]] = []
-    for ev in events:
-        if interaction_map.get(ev.id) == "dismissed":
+        if ev.id not in saved_ids:
             continue
-
-        ev_cats = {c.lower() for c in (ev.categories or [])}
         if ev.primary_category:
-            ev_cats.add(ev.primary_category.lower())
-        if muted_cats and (ev_cats & muted_cats):
-            continue
+            saved_categories.add(ev.primary_category.lower())
+        saved_categories.update(c.lower() for c in (ev.categories or []))
+        saved_entities.update(e.lower() for e in (ev.entities or []))
+    return saved_categories, saved_entities
 
-        importance = float(ev.importance_score or 0.0)
-        if importance < min_importance:
-            continue
 
-        _ = ev.attributions
-        if muted_sources and ev.attributions:
-            publishers = {a.publisher.lower() for a in ev.attributions if a.publisher}
-            if publishers and publishers.issubset(muted_sources):
-                continue
+def _event_category_set(ev: DiscoveryEvent) -> set[str]:
+    ev_cats = {c.lower() for c in (ev.categories or [])}
+    if ev.primary_category:
+        ev_cats.add(ev.primary_category.lower())
+    return ev_cats
 
-        trending = float(ev.trending_score or 0.0)
-        score = 0.45 * importance + 0.25 * trending
-        reasons: list[str] = []
 
-        searchable = " ".join(
-            [ev.title or "", ev.summary or "", *(ev.categories or []), *(ev.entities or [])]
-        ).lower()
-        for topic_lower, weight in topic_weights.items():
-            if topic_lower in searchable:
-                score += 0.25 * weight
-                reasons.append(f"Matches followed topic: {topic_lower}")
+def _is_recommendation_eligible(
+    ev: DiscoveryEvent,
+    *,
+    interaction_map: dict[uuid.UUID, str],
+    ev_cats: set[str],
+    muted_cats: set[str],
+    muted_sources: set[str],
+    min_importance: float,
+) -> bool:
+    if interaction_map.get(ev.id) == "dismissed":
+        return False
+    if muted_cats and (ev_cats & muted_cats):
+        return False
+    if float(ev.importance_score or 0.0) < min_importance:
+        return False
+    _ = ev.attributions
+    if muted_sources and ev.attributions:
+        publishers = {a.publisher.lower() for a in ev.attributions if a.publisher}
+        if publishers and publishers.issubset(muted_sources):
+            return False
+    return True
 
-        if preferred_cats and (ev_cats & preferred_cats):
-            score += 0.2
-            reasons.append("Matches preferred category")
 
-        if saved_categories and (ev_cats & saved_categories) and ev.id not in saved_ids:
-            score += 0.15
-            reasons.append("Similar to saved discoveries")
+def _score_recommendation_event(
+    ev: DiscoveryEvent,
+    *,
+    ev_cats: set[str],
+    topic_weights: dict[str, float],
+    preferred_cats: set[str],
+    saved_categories: set[str],
+    saved_entities: set[str],
+    saved_ids: set[uuid.UUID],
+) -> tuple[float, DiscoveryCardSummary]:
+    importance = float(ev.importance_score or 0.0)
+    trending = float(ev.trending_score or 0.0)
+    score = 0.45 * importance + 0.25 * trending
+    reasons: list[str] = []
 
-        ev_entities = {e.lower() for e in (ev.entities or [])}
-        if saved_entities and (ev_entities & saved_entities) and ev.id not in saved_ids:
-            score += 0.15
-            reasons.append("Shares entities with saved discoveries")
+    searchable = " ".join(
+        [ev.title or "", ev.summary or "", *(ev.categories or []), *(ev.entities or [])]
+    ).lower()
+    for topic_lower, weight in topic_weights.items():
+        if topic_lower in searchable:
+            score += 0.25 * weight
+            reasons.append(f"Matches followed topic: {topic_lower}")
 
-        if not reasons:
-            reasons.append("High importance and trending momentum")
+    if preferred_cats and (ev_cats & preferred_cats):
+        score += 0.2
+        reasons.append("Matches preferred category")
 
-        card = serialize_discovery_card(
-            ev,
-            user_interaction="saved" if ev.id in saved_ids else None,
-            recommendation_score=round(min(score, 1.0), 4),
-            recommendation_reasons=reasons[:3],
-        )
-        scored.append((score, card))
+    is_saved = ev.id in saved_ids
+    if saved_categories and (ev_cats & saved_categories) and not is_saved:
+        score += 0.15
+        reasons.append("Similar to saved discoveries")
 
-    scored.sort(key=lambda pair: pair[0], reverse=True)
+    ev_entities = {e.lower() for e in (ev.entities or [])}
+    if saved_entities and (ev_entities & saved_entities) and not is_saved:
+        score += 0.15
+        reasons.append("Shares entities with saved discoveries")
+
+    if not reasons:
+        reasons.append("High importance and trending momentum")
+
+    card = serialize_discovery_card(
+        ev,
+        user_interaction="saved" if is_saved else None,
+        recommendation_score=round(min(score, 1.0), 4),
+        recommendation_reasons=reasons[:3],
+    )
+    return score, card
+
+
+def _build_applied_rules(
+    *,
+    topic_weights: dict[str, float],
+    preferred_cats: set[str],
+    muted_cats: set[str],
+    muted_sources: set[str],
+    min_importance: float,
+    saved_ids: set[uuid.UUID],
+) -> list[str]:
     applied_rules = [
         "exclude_dismissed",
         "importance_and_trending_baseline",
@@ -646,7 +683,65 @@ def get_rule_based_recommendations_endpoint(
         applied_rules.append("user_preference_filters")
     if saved_ids:
         applied_rules.append("saved_affinity_boost")
+    return applied_rules
 
+
+@router.get("/recommendations", response_model=RecommendationFeedResponse)
+def get_rule_based_recommendations_endpoint(
+    context: Annotated[AuthContext, Depends(get_workspace_context)],
+    db: Annotated[Session, Depends(get_db)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> RecommendationFeedResponse:
+    """Return rule-based personalized discovery recommendations for the active user."""
+    preferred_cats, muted_cats, muted_sources, min_importance = _load_user_preference_filters(
+        db, workspace_id=context.workspace_id, user_id=context.user_id
+    )
+    topic_weights = _load_topic_weights(
+        db, workspace_id=context.workspace_id, user_id=context.user_id
+    )
+    interaction_map, saved_ids = _load_interaction_and_saved_ids(
+        db, workspace_id=context.workspace_id, user_id=context.user_id
+    )
+    events = list(
+        db.scalars(
+            select(DiscoveryEvent).where(DiscoveryEvent.workspace_id == context.workspace_id)
+        ).all()
+    )
+    saved_categories, saved_entities = _collect_saved_affinity(events, saved_ids)
+
+    scored: list[tuple[float, DiscoveryCardSummary]] = []
+    for ev in events:
+        ev_cats = _event_category_set(ev)
+        if not _is_recommendation_eligible(
+            ev,
+            interaction_map=interaction_map,
+            ev_cats=ev_cats,
+            muted_cats=muted_cats,
+            muted_sources=muted_sources,
+            min_importance=min_importance,
+        ):
+            continue
+        scored.append(
+            _score_recommendation_event(
+                ev,
+                ev_cats=ev_cats,
+                topic_weights=topic_weights,
+                preferred_cats=preferred_cats,
+                saved_categories=saved_categories,
+                saved_entities=saved_entities,
+                saved_ids=saved_ids,
+            )
+        )
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    applied_rules = _build_applied_rules(
+        topic_weights=topic_weights,
+        preferred_cats=preferred_cats,
+        muted_cats=muted_cats,
+        muted_sources=muted_sources,
+        min_importance=min_importance,
+        saved_ids=saved_ids,
+    )
     return RecommendationFeedResponse(
         items=[card for _, card in scored[:limit]],
         total_count=len(scored),
