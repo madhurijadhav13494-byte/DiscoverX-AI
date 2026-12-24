@@ -93,7 +93,7 @@ function formatCents(cents: number): string {
 export function BillingPanel() {
   const [token, setToken] = useState<string | null>(null);
   const [plans, setPlans] = useState<BillingPlan[]>([]);
-  const [interval, setInterval] = useState<BillingInterval>("monthly");
+  const [interval, setBillingInterval] = useState<BillingInterval>("monthly");
   const [subscription, setSubscription] = useState<BillingSubscription | null>(null);
   const [invoices, setInvoices] = useState<BillingInvoice[]>([]);
   const [usage, setUsage] = useState<BillingUsageSummary | null>(null);
@@ -410,7 +410,7 @@ export function BillingPanel() {
             <button
               type="button"
               data-testid="billing-interval-monthly"
-              onClick={() => setInterval("monthly")}
+              onClick={() => setBillingInterval("monthly")}
               style={{
                 padding: "6px 12px",
                 borderRadius: theme.radii.sm,
@@ -428,7 +428,7 @@ export function BillingPanel() {
             <button
               type="button"
               data-testid="billing-interval-annual"
-              onClick={() => setInterval("annual")}
+              onClick={() => setBillingInterval("annual")}
               style={{
                 padding: "6px 12px",
                 borderRadius: theme.radii.sm,
