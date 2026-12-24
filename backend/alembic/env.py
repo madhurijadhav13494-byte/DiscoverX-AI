@@ -7,6 +7,7 @@ from app.agents import models as _agent_models  # noqa: F401
 from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import normalize_database_url
+from app.modules.analytics import models as _analytics_models  # noqa: F401
 from app.modules.content import models as _content_models  # noqa: F401
 from app.modules.discoveries import models as _discoveries_models  # noqa: F401
 from app.modules.discovery import models as _discovery_models  # noqa: F401

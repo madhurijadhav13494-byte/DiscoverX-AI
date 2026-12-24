@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
@@ -21,7 +20,6 @@ from app.modules.social.schemas import (
 from app.modules.social.service import (
     approve_and_publish_post,
     get_post_status,
-    list_calendar_posts,
     list_posts_history,
     reschedule_social_post,
     retry_failed_post,
@@ -100,28 +98,6 @@ def reschedule_publishing_post_endpoint(
         workspace_id=context.workspace_id,
         post_id=post_id,
         payload=payload,
-    )
-
-
-@publishing_router.get("/calendar", response_model=list[PostResponse])
-def list_publishing_calendar_endpoint(
-    context: Annotated[AuthContext, Depends(get_workspace_context)],
-    db: Annotated[Session, Depends(get_db)],
-    start_at: datetime | None = None,
-    end_at: datetime | None = None,
-    status_filter: Annotated[str | None, Query(alias="status")] = None,
-    platform: str | None = None,
-    limit: Annotated[int, Query(ge=1, le=200)] = 100,
-) -> list[PostResponse]:
-    """Return content calendar posts filtered by date range, status, and platform."""
-    return list_calendar_posts(
-        db,
-        workspace_id=context.workspace_id,
-        start_at=start_at,
-        end_at=end_at,
-        status_filter=status_filter,
-        platform_filter=platform,
-        limit=limit,
     )
 
 

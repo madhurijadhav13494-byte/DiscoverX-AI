@@ -5,7 +5,9 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from app.core.config import Settings
 from app.modules.discovery.models import DiscoveryAlert
+from app.modules.identity import create_access_token
 from app.modules.sources.models import DiscoveryEvent
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -201,3 +203,84 @@ async def test_personalization_save_dismiss_topics_preferences_alerts_and_recomm
     )
     assert unfollow_res.status_code == 200
     assert unfollow_res.json()["removed"] is True
+
+
+@pytest.mark.anyio
+async def test_personalization_workspace_isolation_and_topic_weight_update(
+    async_client: httpx.AsyncClient,
+    seeded_db: tuple[sessionmaker[Session], dict[str, object]],
+    owner_auth_headers: dict[str, str],
+    test_settings: Settings,
+) -> None:
+    session_factory, seed_info = seeded_db
+    ws_id = seed_info["workspace_primary_id"]
+    other_ws_id = seed_info["workspace_other_id"]
+    editor_id = seed_info["editor_id"]
+    assert isinstance(ws_id, uuid.UUID)
+    assert isinstance(other_ws_id, uuid.UUID)
+    assert isinstance(editor_id, uuid.UUID)
+    editor_token = create_access_token(editor_id, workspace_id=other_ws_id, settings=test_settings)
+    secondary_headers = {
+        "Authorization": f"Bearer {editor_token}",
+        "X-Workspace-ID": str(other_ws_id),
+    }
+
+    now = datetime.now(UTC)
+    with session_factory() as db:
+        ev = DiscoveryEvent(
+            workspace_id=ws_id,
+            title="Workspace-Scoped AI Discovery",
+            summary="Only visible in primary workspace.",
+            primary_category="AI Systems",
+            categories=["AI Systems"],
+            entities=["vLLM"],
+            importance_score=0.9,
+            trending_score=0.8,
+            content_opportunity_score=0.85,
+            source_count=1,
+            article_count=1,
+            earliest_published_at=now,
+            latest_published_at=now,
+        )
+        db.add(ev)
+        db.commit()
+        ev_id = ev.id
+
+    # Following the same topic twice updates its weight instead of duplicating
+    first = await async_client.post(
+        "/api/v1/discovery/personalization/topics",
+        headers=owner_auth_headers,
+        json={"topic": "vLLM", "weight": 1.2},
+    )
+    assert first.status_code == 201
+    second = await async_client.post(
+        "/api/v1/discovery/personalization/topics",
+        headers=owner_auth_headers,
+        json={"topic": "vLLM", "weight": 3.5},
+    )
+    assert second.status_code == 201
+    assert second.json()["weight"] == 3.5
+
+    topics = await async_client.get(
+        "/api/v1/discovery/personalization/topics",
+        headers=owner_auth_headers,
+    )
+    assert topics.status_code == 200
+    vllm_entries = [t for t in topics.json() if t["topic"] == "vLLM"]
+    assert len(vllm_entries) == 1
+    assert vllm_entries[0]["weight"] == 3.5
+
+    # Secondary workspace cannot save or dismiss primary workspace's discovery event
+    cross_save = await async_client.post(
+        f"/api/v1/discovery/personalization/events/{ev_id}/save",
+        headers=secondary_headers,
+        json={"note": "Cross-tenant attempt"},
+    )
+    assert cross_save.status_code == 404
+
+    cross_rec = await async_client.get(
+        "/api/v1/discovery/personalization/recommendations",
+        headers=secondary_headers,
+    )
+    assert cross_rec.status_code == 200
+    assert all(item["id"] != str(ev_id) for item in cross_rec.json()["items"])

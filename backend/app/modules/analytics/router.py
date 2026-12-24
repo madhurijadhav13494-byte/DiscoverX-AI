@@ -6,6 +6,10 @@ from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.modules.analytics.ingest import (
+    IngestPlatformMetricsResponse,
+    ingest_platform_metrics,
+)
 from app.modules.analytics.schemas import (
     AnalyticsContentResponse,
     AnalyticsOverviewResponse,
@@ -39,6 +43,20 @@ def collect_metrics_endpoint(
         db,
         workspace_id=context.workspace_id,
         payload=payload,
+    )
+
+
+@router.post("/ingest", response_model=IngestPlatformMetricsResponse)
+def ingest_platform_metrics_endpoint(
+    context: Annotated[AuthContext, Depends(get_workspace_context)],
+    db: Annotated[Session, Depends(get_db)],
+    payload: Annotated[CollectMetricsRequest | None, Body()] = None,
+) -> IngestPlatformMetricsResponse:
+    """Ingest metrics from connected platform APIs into platform_metrics."""
+    return ingest_platform_metrics(
+        db,
+        workspace_id=context.workspace_id,
+        post_id=payload.post_id if payload is not None else None,
     )
 
 
