@@ -238,55 +238,67 @@ def _extract_architecture_detail(texts: list[str]) -> str | None:
     return ". ".join(matched[:2]) + "."
 
 
-def _build_sources_and_claims(
+def _build_source_entry(
+    idx: int,
+    attr: EventAttribution,
+    article: NormalizedArticle | None,
+    event: DiscoveryEvent,
+) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+    title = article.title if article is not None else event.title
+    url = attr.source_url or (article.canonical_url if article is not None else None)
+    published_at = attr.published_at or (article.published_at if article is not None else None)
+    excerpt = (
+        (article.content_text or event.summary)[:280]
+        if article is not None
+        else event.summary[:280]
+    )
+    content_text = article.content_text if article is not None and article.content_text else None
+
+    src_type = "primary_announcement" if idx == 0 else "supporting_source"
+    if url and ("docs" in url.lower() or "github" in url.lower()):
+        src_type = "documentation"
+
+    v_status = (
+        attr.verification_status
+        if attr.verification_status in {"verified", "partially_verified", "unverified"}
+        else "partially_verified"
+    )
+    src_entry = {
+        "title": title,
+        "url": url,
+        "publisher": attr.publisher,
+        "published_at": _serialize_dt(published_at),
+        "source_type": src_type,
+        "verification_status": v_status,
+    }
+    citation = {
+        "source_title": title,
+        "source_url": url,
+        "publisher": attr.publisher,
+        "published_at": _serialize_dt(published_at),
+        "excerpt": excerpt or event.title,
+    }
+    return src_entry, citation, content_text
+
+
+def _collect_sources(
     event: DiscoveryEvent,
     attributions: list[EventAttribution],
     articles_by_id: dict[uuid.UUID, NormalizedArticle],
-    focus_prompt: str | None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[str]]:
     sources: list[dict[str, Any]] = []
     source_texts: list[str] = []
     primary_citation: dict[str, Any] | None = None
 
     for idx, attr in enumerate(attributions):
-        article = articles_by_id.get(attr.article_id)
-        title = article.title if article is not None else event.title
-        url = attr.source_url or (article.canonical_url if article is not None else None)
-        published_at = attr.published_at or (article.published_at if article is not None else None)
-        excerpt = (
-            (article.content_text or event.summary)[:280]
-            if article is not None
-            else event.summary[:280]
+        src_entry, citation, content_text = _build_source_entry(
+            idx, attr, articles_by_id.get(attr.article_id), event
         )
-        if article is not None and article.content_text:
-            source_texts.append(article.content_text)
-
-        src_type = "primary_announcement" if idx == 0 else "supporting_source"
-        if url and ("docs" in url.lower() or "github" in url.lower()):
-            src_type = "documentation"
-
-        v_status = (
-            attr.verification_status
-            if attr.verification_status in {"verified", "partially_verified", "unverified"}
-            else "partially_verified"
-        )
-        src_entry = {
-            "title": title,
-            "url": url,
-            "publisher": attr.publisher,
-            "published_at": _serialize_dt(published_at),
-            "source_type": src_type,
-            "verification_status": v_status,
-        }
         sources.append(src_entry)
+        if content_text:
+            source_texts.append(content_text)
         if primary_citation is None:
-            primary_citation = {
-                "source_title": title,
-                "source_url": url,
-                "publisher": attr.publisher,
-                "published_at": _serialize_dt(published_at),
-                "excerpt": excerpt or event.title,
-            }
+            primary_citation = citation
 
     if not sources:
         # Event exists without attributions; record what we have without fabricating URLs/dates
@@ -311,6 +323,15 @@ def _build_sources_and_claims(
     if event.summary:
         source_texts.append(event.summary)
 
+    return sources, primary_citation, source_texts
+
+
+def _build_initial_claims(
+    event: DiscoveryEvent,
+    sources: list[dict[str, Any]],
+    primary_citation: dict[str, Any] | None,
+    focus_prompt: str | None,
+) -> list[dict[str, Any]]:
     has_multiple_sources = len(sources) >= 2
     verified_status = (
         "verified"
@@ -322,6 +343,7 @@ def _build_sources_and_claims(
         if event.earliest_published_at is not None
         else "Publication timestamp not provided by upstream source."
     )
+    citations = [primary_citation] if primary_citation else []
 
     claims: list[dict[str, Any]] = [
         {
@@ -332,8 +354,8 @@ def _build_sources_and_claims(
             ),
             "claim_type": "verified_fact",
             "verification_status": verified_status,
-            "citations": [primary_citation] if primary_citation else [],
-            "confidence_note": (f"Backed by {len(sources)} source attribution(s). {pub_date_note}"),
+            "citations": citations,
+            "confidence_note": f"Backed by {len(sources)} source attribution(s). {pub_date_note}",
         },
         {
             "id": "claim-2",
@@ -345,11 +367,10 @@ def _build_sources_and_claims(
             ),
             "claim_type": "interpretation",
             "verification_status": "partially_verified",
-            "citations": [primary_citation] if primary_citation else [],
+            "citations": citations,
             "confidence_note": "Analytical interpretation derived from workspace scoring signals.",
         },
     ]
-
     if focus_prompt:
         claims.append(
             {
@@ -358,11 +379,18 @@ def _build_sources_and_claims(
                 "statement": f"Targeted follow-up analysis for: {focus_prompt}",
                 "claim_type": "interpretation",
                 "verification_status": "partially_verified",
-                "citations": [primary_citation] if primary_citation else [],
+                "citations": citations,
                 "confidence_note": "Focused synthesis constrained to available workspace sources.",
             }
         )
+    return claims
 
+
+def _append_uncertain_claims(
+    claims: list[dict[str, Any]],
+    has_multiple_sources: bool,
+    source_texts: list[str],
+) -> list[dict[str, Any]]:
     unverified_claims: list[dict[str, Any]] = []
     if not has_multiple_sources:
         unverified_item = {
@@ -398,7 +426,283 @@ def _build_sources_and_claims(
         claims.append(arch_uncertain)
         unverified_claims.append(arch_uncertain)
 
+    return unverified_claims
+
+
+def _build_sources_and_claims(
+    event: DiscoveryEvent,
+    attributions: list[EventAttribution],
+    articles_by_id: dict[uuid.UUID, NormalizedArticle],
+    focus_prompt: str | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    sources, primary_citation, source_texts = _collect_sources(event, attributions, articles_by_id)
+    claims = _build_initial_claims(event, sources, primary_citation, focus_prompt)
+    unverified_claims = _append_uncertain_claims(claims, len(sources) >= 2, source_texts)
     return sources, claims, unverified_claims, source_texts
+
+
+def _load_research_context(
+    db: Session,
+    job: ResearchJob,
+) -> tuple[DiscoveryEvent, dict[uuid.UUID, NormalizedArticle], list[DiscoveryEvent]]:
+    event = db.scalar(
+        select(DiscoveryEvent)
+        .options(selectinload(DiscoveryEvent.attributions))
+        .where(
+            DiscoveryEvent.id == job.discovery_event_id,
+            DiscoveryEvent.workspace_id == job.workspace_id,
+        )
+    )
+    if event is None:
+        raise ValueError("Discovery event not found for research job")
+
+    article_ids = [a.article_id for a in event.attributions]
+    if event.primary_article_id is not None and event.primary_article_id not in article_ids:
+        article_ids.append(event.primary_article_id)
+
+    articles_by_id: dict[uuid.UUID, NormalizedArticle] = {}
+    if article_ids:
+        articles = db.scalars(
+            select(NormalizedArticle).where(NormalizedArticle.id.in_(article_ids))
+        ).all()
+        articles_by_id = {a.id: a for a in articles}
+
+    related_events = list(
+        db.scalars(
+            select(DiscoveryEvent)
+            .where(
+                DiscoveryEvent.workspace_id == job.workspace_id,
+                DiscoveryEvent.id != event.id,
+            )
+            .order_by(DiscoveryEvent.importance_score.desc())
+            .limit(3)
+        ).all()
+    )
+    return event, articles_by_id, related_events
+
+
+def _persist_research_report(
+    db: Session,
+    job: ResearchJob,
+    event: DiscoveryEvent,
+    payload: dict[str, Any],
+) -> ResearchReport:
+    sources = payload["sources"]
+    claims = payload["claims"]
+    unverified_claims = payload["unverified_claims"]
+
+    report = ResearchReport(
+        workspace_id=job.workspace_id,
+        research_job_id=job.id,
+        discovery_event_id=event.id,
+        title=payload["title"],
+        overview=payload["overview"],
+        what_happened=payload["what_happened"],
+        why_it_matters=payload["why_it_matters"],
+        how_it_works=payload["how_it_works"],
+        architecture=payload["architecture"],
+        features=payload["features"],
+        advantages=payload["advantages"],
+        limitations=payload["limitations"],
+        use_cases=payload["use_cases"],
+        comparisons=payload["comparisons"],
+        developer_opportunities=payload["developer_opportunities"],
+        sources=sources,
+        claims=claims,
+        unverified_claims=unverified_claims,
+    )
+    db.add(report)
+    db.flush()
+
+    source_ids: list[str] = []
+    snippet = event.summary[:280] if event.summary else ""
+    for src in sources:
+        v_status = src.get("verification_status") or "unverified"
+        src_row = ResearchSource(
+            workspace_id=job.workspace_id,
+            research_report_id=report.id,
+            research_job_id=job.id,
+            discovery_event_id=event.id,
+            url=src.get("url") or "",
+            title=src.get("title") or "",
+            publisher=src.get("publisher") or "",
+            source_type=src.get("source_type") or "reference",
+            verification_status=v_status,
+            credibility_score=0.9 if v_status == "verified" else 0.5,
+            snippet=snippet,
+            published_at=None,
+        )
+        db.add(src_row)
+        db.flush()
+        source_ids.append(str(src_row.id))
+
+    for claim in claims:
+        claim_status = claim.get("verification_status") or "unverified"
+        db.add(
+            ResearchClaim(
+                workspace_id=job.workspace_id,
+                research_report_id=report.id,
+                research_job_id=job.id,
+                discovery_event_id=event.id,
+                claim_text=claim.get("statement") or "",
+                verification_status=claim_status,
+                confidence=0.9 if claim_status == "verified" else 0.5,
+                supporting_source_ids=source_ids if claim.get("citations") else [],
+                evidence_summary=claim.get("confidence_note") or "",
+                is_verified=claim_status == "verified",
+            )
+        )
+    return report
+
+
+def _finalize_research_job_success(
+    db: Session,
+    job: ResearchJob,
+    event: DiscoveryEvent,
+    report: ResearchReport,
+    graph_state: dict[str, Any],
+    started_at: datetime,
+    t0: float,
+) -> ResearchJob:
+    payload = graph_state["report_payload"]
+    input_tokens = int(graph_state.get("input_tokens") or 0)
+    output_tokens = int(graph_state.get("output_tokens") or 0)
+    total_tokens = int(graph_state.get("total_tokens") or (input_tokens + output_tokens))
+    cost_usd = float(graph_state.get("estimated_cost_usd") or 0.0)
+    tools_used = list(graph_state.get("tools_used") or RESEARCH_TOOLS)
+    steps_taken = int(graph_state.get("steps_taken") or len(tools_used))
+    model_used = str(graph_state.get("model_used") or job.model_name)
+    provider_name = str(graph_state.get("provider_name") or "internal")
+    completed_at = datetime.now(UTC)
+    duration_ms = max(1, int((time.monotonic() - t0) * 1000))
+
+    agent_run = AgentRun(
+        workspace_id=job.workspace_id,
+        discovery_event_id=event.id,
+        agent_name="research_agent",
+        status="completed",
+        model_name=model_used,
+        input_payload={"research_job_id": str(job.id), "focus_prompt": job.focus_prompt},
+        output_payload={
+            "report_id": str(report.id),
+            "claims_count": len(payload["claims"]),
+            "unverified_claims_count": len(payload["unverified_claims"]),
+        },
+        tools_used=tools_used,
+        max_steps=job.max_steps,
+        steps_taken=steps_taken,
+        max_tokens=job.max_tokens,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        timeout_seconds=120,
+        duration_ms=duration_ms,
+        estimated_cost_usd=cost_usd,
+        started_at=started_at,
+        completed_at=completed_at,
+    )
+    db.add(agent_run)
+    db.flush()
+
+    job.agent_run_id = agent_run.id
+    job.status = "completed"
+    job.model_name = model_used
+    job.tools_used = tools_used
+    job.steps_taken = steps_taken
+    job.input_tokens = input_tokens
+    job.output_tokens = output_tokens
+    job.total_tokens = total_tokens
+    job.estimated_cost_usd = cost_usd
+    job.duration_ms = duration_ms
+    job.completed_at = completed_at
+
+    record_provider_usage(
+        db,
+        workspace_id=job.workspace_id,
+        research_job_id=job.id,
+        agent_run_id=agent_run.id,
+        agent_name="research_agent",
+        provider=provider_name,
+        model_name=model_used,
+        status="completed",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        estimated_cost_usd=cost_usd,
+        retries=int(graph_state.get("retries") or 0),
+        failures=int(graph_state.get("failures") or 0),
+        fallback_used=bool(graph_state.get("fallback_used") or False),
+        duration_ms=duration_ms,
+        metadata_json={
+            "attempts": list(graph_state.get("attempts") or []),
+            "tools_used": tools_used,
+        },
+        commit=False,
+    )
+
+    op_type = "research_followup" if job.parent_job_id is not None else "research_report"
+    record_ai_usage(
+        db,
+        workspace_id=job.workspace_id,
+        user_id=job.requested_by_user_id,
+        operation_type=op_type,
+        resource_id=str(job.id),
+        model_name=model_used,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        credits_charged=OPERATION_CREDIT_COSTS[op_type],
+        estimated_cost_usd=cost_usd,
+        commit=False,
+    )
+    from app.modules.notifications.service import emit_notification
+
+    topic_label = event.title or job.focus_prompt or "Research"
+    emit_notification(
+        db,
+        event_type="research_completed",
+        title=f"Research completed: {topic_label[:120]}",
+        message="Your AI deep research report is ready with verified claims and sources.",
+        user_id=job.requested_by_user_id,
+        workspace_id=job.workspace_id,
+        action_url="/research",
+        metadata={"job_id": str(job.id), "topic": topic_label},
+        commit=False,
+    )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def _record_research_job_failure(
+    db: Session,
+    job_id: uuid.UUID,
+    exc: Exception,
+    t0: float,
+) -> ResearchJob | None:
+    db.rollback()
+    failed_job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
+    if failed_job is None:
+        return None
+    duration_ms = max(1, int((time.monotonic() - t0) * 1000))
+    failed_job.status = "failed"
+    failed_job.error_message = str(exc)
+    failed_job.completed_at = datetime.now(UTC)
+    failed_job.duration_ms = duration_ms
+    record_provider_usage(
+        db,
+        workspace_id=failed_job.workspace_id,
+        research_job_id=failed_job.id,
+        agent_name="research_agent",
+        provider="openrouter",
+        model_name=failed_job.model_name,
+        status="failed",
+        retries=0,
+        failures=1,
+        duration_ms=duration_ms,
+        error_message=str(exc),
+        commit=False,
+    )
+    db.commit()
+    db.refresh(failed_job)
+    return failed_job
 
 
 def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | None:
@@ -423,40 +727,7 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
     db.commit()
 
     try:
-        event = db.scalar(
-            select(DiscoveryEvent)
-            .options(selectinload(DiscoveryEvent.attributions))
-            .where(
-                DiscoveryEvent.id == job.discovery_event_id,
-                DiscoveryEvent.workspace_id == job.workspace_id,
-            )
-        )
-        if event is None:
-            raise ValueError("Discovery event not found for research job")
-
-        article_ids = [a.article_id for a in event.attributions]
-        if event.primary_article_id is not None and event.primary_article_id not in article_ids:
-            article_ids.append(event.primary_article_id)
-
-        articles_by_id: dict[uuid.UUID, NormalizedArticle] = {}
-        if article_ids:
-            articles = db.scalars(
-                select(NormalizedArticle).where(NormalizedArticle.id.in_(article_ids))
-            ).all()
-            articles_by_id = {a.id: a for a in articles}
-
-        related_events = list(
-            db.scalars(
-                select(DiscoveryEvent)
-                .where(
-                    DiscoveryEvent.workspace_id == job.workspace_id,
-                    DiscoveryEvent.id != event.id,
-                )
-                .order_by(DiscoveryEvent.importance_score.desc())
-                .limit(3)
-            ).all()
-        )
-
+        event, articles_by_id, related_events = _load_research_context(db, job)
         graph_state = run_research_graph(
             event=event,
             attributions=list(event.attributions),
@@ -465,206 +736,10 @@ def execute_research_job(db: Session, *, job_id: uuid.UUID) -> ResearchJob | Non
             focus_prompt=job.focus_prompt,
             model_name=job.model_name,
         )
-
-        payload = graph_state["report_payload"]
-        sources = payload["sources"]
-        claims = payload["claims"]
-        unverified_claims = payload["unverified_claims"]
-
-        report = ResearchReport(
-            workspace_id=job.workspace_id,
-            research_job_id=job.id,
-            discovery_event_id=event.id,
-            title=payload["title"],
-            overview=payload["overview"],
-            what_happened=payload["what_happened"],
-            why_it_matters=payload["why_it_matters"],
-            how_it_works=payload["how_it_works"],
-            architecture=payload["architecture"],
-            features=payload["features"],
-            advantages=payload["advantages"],
-            limitations=payload["limitations"],
-            use_cases=payload["use_cases"],
-            comparisons=payload["comparisons"],
-            developer_opportunities=payload["developer_opportunities"],
-            sources=sources,
-            claims=claims,
-            unverified_claims=unverified_claims,
-        )
-        db.add(report)
-        db.flush()
-
-        source_ids: list[str] = []
-        for src in sources:
-            src_row = ResearchSource(
-                workspace_id=job.workspace_id,
-                research_report_id=report.id,
-                research_job_id=job.id,
-                discovery_event_id=event.id,
-                url=src.get("url") or "",
-                title=src.get("title") or "",
-                publisher=src.get("publisher") or "",
-                source_type=src.get("source_type") or "reference",
-                verification_status=src.get("verification_status") or "unverified",
-                credibility_score=0.9 if src.get("verification_status") == "verified" else 0.5,
-                snippet=event.summary[:280] if event.summary else "",
-                published_at=None,
-            )
-            db.add(src_row)
-            db.flush()
-            source_ids.append(str(src_row.id))
-
-        for claim in claims:
-            claim_status = claim.get("verification_status") or "unverified"
-            db.add(
-                ResearchClaim(
-                    workspace_id=job.workspace_id,
-                    research_report_id=report.id,
-                    research_job_id=job.id,
-                    discovery_event_id=event.id,
-                    claim_text=claim.get("statement") or "",
-                    verification_status=claim_status,
-                    confidence=0.9 if claim_status == "verified" else 0.5,
-                    supporting_source_ids=source_ids if claim.get("citations") else [],
-                    evidence_summary=claim.get("confidence_note") or "",
-                    is_verified=claim_status == "verified",
-                )
-            )
-
-        input_tokens = int(graph_state.get("input_tokens") or 0)
-        output_tokens = int(graph_state.get("output_tokens") or 0)
-        total_tokens = int(graph_state.get("total_tokens") or (input_tokens + output_tokens))
-        cost_usd = float(graph_state.get("estimated_cost_usd") or 0.0)
-        tools_used = list(graph_state.get("tools_used") or RESEARCH_TOOLS)
-        steps_taken = int(graph_state.get("steps_taken") or len(tools_used))
-        model_used = str(graph_state.get("model_used") or job.model_name)
-        provider_name = str(graph_state.get("provider_name") or "internal")
-        retries = int(graph_state.get("retries") or 0)
-        failures = int(graph_state.get("failures") or 0)
-        fallback_used = bool(graph_state.get("fallback_used") or False)
-        attempts = list(graph_state.get("attempts") or [])
-        completed_at = datetime.now(UTC)
-        duration_ms = max(1, int((time.monotonic() - t0) * 1000))
-
-        agent_run = AgentRun(
-            workspace_id=job.workspace_id,
-            discovery_event_id=event.id,
-            agent_name="research_agent",
-            status="completed",
-            model_name=model_used,
-            input_payload={
-                "research_job_id": str(job.id),
-                "focus_prompt": job.focus_prompt,
-            },
-            output_payload={
-                "report_id": str(report.id),
-                "claims_count": len(claims),
-                "unverified_claims_count": len(unverified_claims),
-            },
-            tools_used=tools_used,
-            max_steps=job.max_steps,
-            steps_taken=steps_taken,
-            max_tokens=job.max_tokens,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            timeout_seconds=120,
-            duration_ms=duration_ms,
-            estimated_cost_usd=cost_usd,
-            started_at=started_at,
-            completed_at=completed_at,
-        )
-        db.add(agent_run)
-        db.flush()
-
-        job.agent_run_id = agent_run.id
-        job.status = "completed"
-        job.model_name = model_used
-        job.tools_used = tools_used
-        job.steps_taken = steps_taken
-        job.input_tokens = input_tokens
-        job.output_tokens = output_tokens
-        job.total_tokens = total_tokens
-        job.estimated_cost_usd = cost_usd
-        job.duration_ms = duration_ms
-        job.completed_at = completed_at
-
-        record_provider_usage(
-            db,
-            workspace_id=job.workspace_id,
-            research_job_id=job.id,
-            agent_run_id=agent_run.id,
-            agent_name="research_agent",
-            provider=provider_name,
-            model_name=model_used,
-            status="completed",
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            estimated_cost_usd=cost_usd,
-            retries=retries,
-            failures=failures,
-            fallback_used=fallback_used,
-            duration_ms=duration_ms,
-            metadata_json={"attempts": attempts, "tools_used": tools_used},
-            commit=False,
-        )
-
-        op_type = "research_followup" if job.parent_job_id is not None else "research_report"
-        record_ai_usage(
-            db,
-            workspace_id=job.workspace_id,
-            user_id=job.requested_by_user_id,
-            operation_type=op_type,
-            resource_id=str(job.id),
-            model_name=model_used,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            credits_charged=OPERATION_CREDIT_COSTS[op_type],
-            estimated_cost_usd=cost_usd,
-            commit=False,
-        )
-        from app.modules.notifications.service import emit_notification
-
-        topic_label = (event.title if event is not None else None) or job.focus_prompt or "Research"
-        emit_notification(
-            db,
-            event_type="research_completed",
-            title=f"Research completed: {topic_label[:120]}",
-            message="Your AI deep research report is ready with verified claims and sources.",
-            user_id=job.requested_by_user_id,
-            workspace_id=job.workspace_id,
-            action_url="/research",
-            metadata={"job_id": str(job.id), "topic": topic_label},
-            commit=False,
-        )
-        db.commit()
-        db.refresh(job)
-        return job
+        report = _persist_research_report(db, job, event, graph_state["report_payload"])
+        return _finalize_research_job_success(db, job, event, report, graph_state, started_at, t0)
     except Exception as exc:
-        db.rollback()
-        failed_job = db.scalar(select(ResearchJob).where(ResearchJob.id == job_id))
-        if failed_job is not None:
-            duration_ms = max(1, int((time.monotonic() - t0) * 1000))
-            failed_job.status = "failed"
-            failed_job.error_message = str(exc)
-            failed_job.completed_at = datetime.now(UTC)
-            failed_job.duration_ms = duration_ms
-            record_provider_usage(
-                db,
-                workspace_id=failed_job.workspace_id,
-                research_job_id=failed_job.id,
-                agent_name="research_agent",
-                provider="openrouter",
-                model_name=failed_job.model_name,
-                status="failed",
-                retries=0,
-                failures=1,
-                duration_ms=duration_ms,
-                error_message=str(exc),
-                commit=False,
-            )
-            db.commit()
-            db.refresh(failed_job)
-        return failed_job
+        return _record_research_job_failure(db, job_id, exc, t0)
 
 
 def list_research_jobs(

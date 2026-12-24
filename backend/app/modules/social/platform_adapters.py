@@ -93,19 +93,21 @@ def has_publish_permission(platform: str, granted_scopes: list[str]) -> bool:
     return any(spec.required_publish_scope in scope for scope in granted_scopes)
 
 
-def build_compatibility_report(
-    *,
+_PLATFORM_BASE_CAPABILITIES: dict[str, list[str]] = {
+    "youtube": ["video_upload", "thumbnail_upload", "captions_metadata"],
+    "instagram": ["reels_publish", "cover_image", "captions_hashtags"],
+    "linkedin": ["video_post", "thumbnail_upload", "article_caption"],
+}
+
+
+def _resolve_selected_render_output(
     video_job: VideoJob,
-    account: SocialAccount,
-    scheduled_for: datetime | None,
-) -> tuple[dict[str, Any], list[str], str | None]:
-    """Validate video compatibility, official API capabilities, and account permissions."""
-    spec = get_platform_spec(account.platform)
+    spec: PlatformApiSpec,
+) -> tuple[str | None, dict[str, Any] | None]:
     job_ratios = list(video_job.aspect_ratios or [])
     matching_ratios = [r for r in job_ratios if r in spec.supported_aspect_ratios]
     selected_ratio = matching_ratios[0] if matching_ratios else None
 
-    duration_ok = 0 < int(video_job.total_duration_seconds or 0) <= spec.max_duration_seconds
     render_outputs = list(video_job.render_outputs or [])
     matching_output = next(
         (
@@ -115,25 +117,32 @@ def build_compatibility_report(
         ),
         render_outputs[0] if render_outputs else None,
     )
-    permission_ok = has_publish_permission(account.platform, list(account.granted_scopes or []))
+    return selected_ratio, matching_output
 
-    capabilities_used: list[str] = []
-    if account.platform == "youtube":
-        capabilities_used.extend(["video_upload", "thumbnail_upload", "captions_metadata"])
-        if scheduled_for is not None:
-            capabilities_used.append("scheduled_publish")
-    elif account.platform == "instagram":
-        capabilities_used.extend(["reels_publish", "cover_image", "captions_hashtags"])
-    elif account.platform == "linkedin":
-        capabilities_used.extend(["video_post", "thumbnail_upload", "article_caption"])
-        if scheduled_for is not None:
-            capabilities_used.append("scheduled_publish")
+
+def _resolve_platform_capabilities(
+    account: SocialAccount,
+    spec: PlatformApiSpec,
+    scheduled_for: datetime | None,
+) -> list[str]:
+    capabilities_used = list(_PLATFORM_BASE_CAPABILITIES.get(account.platform, []))
+    if scheduled_for is not None and account.platform in {"youtube", "linkedin"}:
+        capabilities_used.append("scheduled_publish")
 
     # Enforce that only capabilities supported by both the official API and account are used.
     allowed_caps = set(account.supported_capabilities or spec.supported_capabilities)
-    capabilities_used = [cap for cap in capabilities_used if cap in allowed_caps]
+    return [cap for cap in capabilities_used if cap in allowed_caps]
 
-    checks = [
+
+def _build_compatibility_checks(
+    video_job: VideoJob,
+    spec: PlatformApiSpec,
+    selected_ratio: str | None,
+    matching_output: dict[str, Any] | None,
+    permission_ok: bool,
+) -> list[dict[str, Any]]:
+    duration_ok = 0 < int(video_job.total_duration_seconds or 0) <= spec.max_duration_seconds
+    return [
         {
             "check": "video_approved_and_validated",
             "passed": video_job.status == "completed" and video_job.validation_status == "passed",
@@ -169,12 +178,27 @@ def build_compatibility_report(
             "detail": f"required_scope={spec.required_publish_scope}",
         },
     ]
-    all_passed = all(c["passed"] for c in checks)
+
+
+def build_compatibility_report(
+    *,
+    video_job: VideoJob,
+    account: SocialAccount,
+    scheduled_for: datetime | None,
+) -> tuple[dict[str, Any], list[str], str | None]:
+    """Validate video compatibility, official API capabilities, and account permissions."""
+    spec = get_platform_spec(account.platform)
+    selected_ratio, matching_output = _resolve_selected_render_output(video_job, spec)
+    permission_ok = has_publish_permission(account.platform, list(account.granted_scopes or []))
+    capabilities_used = _resolve_platform_capabilities(account, spec, scheduled_for)
+    checks = _build_compatibility_checks(
+        video_job, spec, selected_ratio, matching_output, permission_ok
+    )
 
     report = {
         "platform": account.platform,
         "official_api_name": spec.official_api_name,
-        "compatible": all_passed,
+        "compatible": all(c["passed"] for c in checks),
         "selected_aspect_ratio": selected_ratio,
         "selected_render_output": matching_output,
         "permission_verified": permission_ok,

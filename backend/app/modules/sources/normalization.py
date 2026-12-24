@@ -164,145 +164,164 @@ def _child_text(elem: Any, *names: str) -> str:
     return ""
 
 
+def _parse_rss_channel(
+    channel: Any, *, default_publisher: str, base_url: str
+) -> list[ParsedFeedItem]:
+    feed_title = clean_text(_child_text(channel, "title")) or default_publisher
+    items: list[ParsedFeedItem] = []
+    for entry in channel:
+        if _strip_ns(entry.tag) != "item":
+            continue
+        link = _child_text(entry, "link") or base_url
+        title = clean_text(_child_text(entry, "title")) or "Untitled"
+        content = clean_text(_child_text(entry, "encoded", "description", "summary"))
+        guid = _child_text(entry, "guid") or link
+        author = clean_text(_child_text(entry, "author", "creator")) or None
+        pub_date = parse_timestamp(_child_text(entry, "pubDate", "published", "updated"))
+        items.append(
+            ParsedFeedItem(
+                external_id=guid,
+                url=link,
+                title=title,
+                content_text=content,
+                publisher=feed_title,
+                author=author,
+                published_at=pub_date,
+                raw_fragment=ElementTree.tostring(entry, encoding="unicode"),
+            )
+        )
+    return items
+
+
+def _extract_atom_link(entry: Any, base_url: str) -> str:
+    link = ""
+    for child in entry:
+        if _strip_ns(child.tag) != "link":
+            continue
+        href = child.attrib.get("href", "").strip()
+        rel = child.attrib.get("rel", "alternate").strip()
+        if href and (rel == "alternate" or not link):
+            link = href
+        elif child.text and not link:
+            link = child.text.strip()
+    return link or base_url
+
+
+def _extract_atom_author(entry: Any) -> str | None:
+    for child in entry:
+        if _strip_ns(child.tag) == "author":
+            author = clean_text(_child_text(child, "name")) or clean_text(child.text)
+            return author or None
+    return None
+
+
+def _parse_atom_feed(root: Any, *, default_publisher: str, base_url: str) -> list[ParsedFeedItem]:
+    feed_title = clean_text(_child_text(root, "title")) or default_publisher
+    items: list[ParsedFeedItem] = []
+    for entry in root:
+        if _strip_ns(entry.tag) != "entry":
+            continue
+        link = _extract_atom_link(entry, base_url)
+        title = clean_text(_child_text(entry, "title")) or "Untitled"
+        content = clean_text(_child_text(entry, "content", "summary"))
+        entry_id = _child_text(entry, "id") or link
+        author = _extract_atom_author(entry)
+        pub_date = parse_timestamp(_child_text(entry, "published", "updated"))
+        items.append(
+            ParsedFeedItem(
+                external_id=entry_id,
+                url=link,
+                title=title,
+                content_text=content,
+                publisher=feed_title,
+                author=author,
+                published_at=pub_date,
+                raw_fragment=ElementTree.tostring(entry, encoding="unicode"),
+            )
+        )
+    return items
+
+
 def _parse_rss_or_atom(
     raw_body: str, *, default_publisher: str, base_url: str
 ) -> list[ParsedFeedItem]:
     root = ElementTree.fromstring(raw_body)
     root_name = _strip_ns(root.tag)
-    items: list[ParsedFeedItem] = []
 
     if root_name == "rss" or root.find("channel") is not None:
         channel = root.find("channel") if root_name == "rss" else root
         if channel is None:
             return []
-        feed_title = clean_text(_child_text(channel, "title")) or default_publisher
-        for entry in channel:
-            if _strip_ns(entry.tag) != "item":
-                continue
-            link = _child_text(entry, "link") or base_url
-            title = clean_text(_child_text(entry, "title")) or "Untitled"
-            content = clean_text(_child_text(entry, "encoded", "description", "summary"))
-            guid = _child_text(entry, "guid") or link
-            author = clean_text(_child_text(entry, "author", "creator")) or None
-            pub_date = parse_timestamp(_child_text(entry, "pubDate", "published", "updated"))
-            items.append(
-                ParsedFeedItem(
-                    external_id=guid,
-                    url=link,
-                    title=title,
-                    content_text=content,
-                    publisher=feed_title,
-                    author=author,
-                    published_at=pub_date,
-                    raw_fragment=ElementTree.tostring(entry, encoding="unicode"),
-                )
-            )
-        return items
+        return _parse_rss_channel(channel, default_publisher=default_publisher, base_url=base_url)
 
     if root_name == "feed":
-        feed_title = clean_text(_child_text(root, "title")) or default_publisher
-        for entry in root:
-            if _strip_ns(entry.tag) != "entry":
-                continue
-            link = ""
-            for child in entry:
-                if _strip_ns(child.tag) == "link":
-                    href = child.attrib.get("href", "").strip()
-                    rel = child.attrib.get("rel", "alternate").strip()
-                    if href and (rel == "alternate" or not link):
-                        link = href
-                    elif child.text and not link:
-                        link = child.text.strip()
-            link = link or base_url
-            title = clean_text(_child_text(entry, "title")) or "Untitled"
-            content = clean_text(_child_text(entry, "content", "summary"))
-            entry_id = _child_text(entry, "id") or link
-            author = None
-            for child in entry:
-                if _strip_ns(child.tag) == "author":
-                    author = clean_text(_child_text(child, "name")) or clean_text(child.text)
-                    break
-            pub_date = parse_timestamp(_child_text(entry, "published", "updated"))
-            items.append(
-                ParsedFeedItem(
-                    external_id=entry_id,
-                    url=link,
-                    title=title,
-                    content_text=content,
-                    publisher=feed_title,
-                    author=author or None,
-                    published_at=pub_date,
-                    raw_fragment=ElementTree.tostring(entry, encoding="unicode"),
-                )
-            )
-        return items
+        return _parse_atom_feed(root, default_publisher=default_publisher, base_url=base_url)
 
     return []
+
+
+def _extract_json_records(data: Any) -> list[Any]:
+    if isinstance(data, list):
+        return data
+    if not isinstance(data, dict):
+        return []
+    for key in ("items", "articles", "entries", "data", "results"):
+        val = data.get(key)
+        if val:
+            return list(val) if isinstance(val, list) else [val]
+    return [data]
+
+
+def _first_record_value(record: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        val = record.get(key)
+        if val:
+            return val
+    return None
+
+
+def _parse_json_record(
+    record: dict[str, Any], *, default_publisher: str, base_url: str
+) -> ParsedFeedItem:
+    url = str(_first_record_value(record, ("url", "link", "canonical_url")) or base_url).strip()
+    title = clean_text(str(_first_record_value(record, ("title", "headline")) or "Untitled"))
+    content = clean_text(
+        str(
+            _first_record_value(record, ("content", "content_text", "summary", "description")) or ""
+        )
+    )
+    publisher = (
+        clean_text(str(_first_record_value(record, ("publisher", "source")) or ""))
+        or default_publisher
+    )
+    author_raw = record.get("author")
+    author = clean_text(str(author_raw)) if author_raw else None
+    published_at = parse_timestamp(
+        str(_first_record_value(record, ("published_at", "pubDate", "created_at")) or "")
+    )
+    ext_id = record.get("id") or record.get("external_id") or url
+    return ParsedFeedItem(
+        external_id=str(ext_id) if ext_id is not None else None,
+        url=url,
+        title=title,
+        content_text=content,
+        publisher=publisher,
+        author=author or None,
+        published_at=published_at,
+        raw_fragment=json.dumps(record, sort_keys=True),
+    )
 
 
 def _parse_json_api(
     raw_body: str, *, default_publisher: str, base_url: str
 ) -> list[ParsedFeedItem]:
     data: Any = json.loads(raw_body)
-    if isinstance(data, dict):
-        records = (
-            data.get("items")
-            or data.get("articles")
-            or data.get("entries")
-            or data.get("data")
-            or data.get("results")
-            or [data]
-        )
-    elif isinstance(data, list):
-        records = data
-    else:
-        return []
-
-    items: list[ParsedFeedItem] = []
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        url = str(
-            record.get("url") or record.get("link") or record.get("canonical_url") or base_url
-        ).strip()
-        title = clean_text(str(record.get("title") or record.get("headline") or "Untitled"))
-        content = clean_text(
-            str(
-                record.get("content")
-                or record.get("content_text")
-                or record.get("summary")
-                or record.get("description")
-                or ""
-            )
-        )
-        publisher = (
-            clean_text(str(record.get("publisher") or record.get("source") or ""))
-            or default_publisher
-        )
-        author_raw = record.get("author")
-        author = clean_text(str(author_raw)) if author_raw else None
-        published_at = parse_timestamp(
-            str(
-                record.get("published_at")
-                or record.get("pubDate")
-                or record.get("created_at")
-                or ""
-            )
-        )
-        ext_id = record.get("id") or record.get("external_id") or url
-        items.append(
-            ParsedFeedItem(
-                external_id=str(ext_id) if ext_id is not None else None,
-                url=url,
-                title=title,
-                content_text=content,
-                publisher=publisher,
-                author=author or None,
-                published_at=published_at,
-                raw_fragment=json.dumps(record, sort_keys=True),
-            )
-        )
-    return items
+    records = _extract_json_records(data)
+    return [
+        _parse_json_record(record, default_publisher=default_publisher, base_url=base_url)
+        for record in records
+        if isinstance(record, dict)
+    ]
 
 
 def parse_source_payload(
