@@ -9,8 +9,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import NotFoundError
-from app.modules.identity.email import dispatch_transactional_email
 from app.modules.identity.models import User, WorkspaceMember
+from app.modules.notifications.email import send_notification_email
 from app.modules.notifications.models import Notification
 from app.modules.notifications.schemas import (
     NotificationChannelRuleResponse,
@@ -169,18 +169,16 @@ def emit_notification(
         email_sent = False
         if channel in ("email", "both") and _user_allows_email(user, event_type):
             try:
-                dispatch_transactional_email(
+                send_notification_email(
                     to_email=user.email,
-                    subject=email_subject or f"[DiscoverX AI] {title}",
-                    template=event_type,
-                    context={
-                        "user_id": str(user.id),
-                        "workspace_id": str(workspace_id) if workspace_id else None,
-                        "title": title,
-                        "message": message,
-                        "action_url": action_url,
-                        **meta,
-                    },
+                    event_type=event_type,
+                    title=title,
+                    message=message,
+                    user_id=str(user.id),
+                    workspace_id=str(workspace_id) if workspace_id else None,
+                    action_url=action_url,
+                    metadata=meta,
+                    subject_override=email_subject,
                 )
                 email_sent = True
             except Exception:
